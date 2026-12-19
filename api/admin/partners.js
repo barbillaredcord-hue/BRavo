@@ -35,10 +35,12 @@ async function partnerEditor(req,res){
 }
 export default async function handler(req,res){
  res.setHeader('Cache-Control','no-store');
- if(!['GET','PATCH','POST'].includes(req.method)){res.setHeader('Allow','GET, PATCH, POST');return json(res,405,{ok:false,error:'Method not allowed'});}
+ const editor=req.query?.editor==='1';
+ const allowed=editor?['GET','POST']:['GET','PATCH'];
+ if(!allowed.includes(req.method)){res.setHeader('Allow',allowed.join(', '));return json(res,405,{ok:false,error:'Method not allowed'});}
  try{
   const admin=await authorizeAdmin(req);
-  if(req.method==='POST'||req.query?.editor==='1')return await partnerEditor(req,res);
+  if(editor)return await partnerEditor(req,res);
   const table=await sql`SELECT to_regclass('public.bravo_partner_applications') AS table_name`;
   if(!table[0]?.table_name)return req.method==='GET'?json(res,200,{ok:true,applications:[],notice:'Todavía no hay solicitudes.'}):json(res,409,{ok:false,error:'No existe la bandeja de proveedores'});
   if(req.method==='GET'){
@@ -53,5 +55,5 @@ export default async function handler(req,res){
   if(!changed.length)return json(res,409,{ok:false,error:'La solicitud ya fue procesada o no existe'});
   console.info('partner application reviewed',{id,status,admin:admin.email});
   return json(res,200,{ok:true,application:changed[0],notice:'Decisión interna; no publica negocios ni activa suscripciones.'});
- }catch(e){console.error('partner admin request failed',e);return json(res,e.status===403?403:401,{ok:false,error:'No se pudo completar la operación administrativa'});}
+ }catch(e){if(![401,403,503].includes(e.status))console.error('partner admin request failed');return json(res,[401,403,503].includes(e.status)?e.status:500,{ok:false,error:'No se pudo completar la operación administrativa'});}
 }

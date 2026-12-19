@@ -1,0 +1,9 @@
+# BRavo — Fase 01, consolidación técnica
+- Admin uses only server-verified WebAuthn sessions, not legacy OAuth/JWT or enrollment codes. The RP ID, origin, database, existing passkeys and cookie-hash format remain unchanged.
+- To add a backup, sign in with an existing passkey and visit Configuración within five minutes. Confirm that the backup is independently recoverable. If all credentials are lost, stop and recover through a separately authorized operational process; no public enrollment bypass or password is enabled.
+- The public search reads the existing demo table when it exists and otherwise uses in-memory fixtures. It no longer creates or seeds tables on requests. Commercial inquiries remain disabled for both real and demo listings; do not collect contact data until the approved flow is available.
+- Catalog profiles compile into their own page. Draft/disabled listings cannot be publicly returned. Domain ownership verification and safe publication remain separate future work.
+- Vercel runs `npm test && npm run build`; use `npm ci` to reproduce the dependency graph. Local unit/contract tests use mocked database responses and no production credentials. Real Touch ID/Face ID must be validated by the owner on the production domain.
+- The Admin shows latest 200 requests, not global totals. Private requests forbid caching. Dynamic identifiers are not interpolated into JavaScript event handlers.
+- Structured server logs for request/partner status changes are not a durable audit ledger. The permanent audit migration and production database validation require access to the correct isolated Neon project. No changes to DB credentials or migration state were made in this release.
+- Smoke checks after publication: home, admin login, providers list, catalog ID invalid -> 400, unauthenticated admin requests -> 401, commercial submission paused -> 403; check runtime errors in Vercel.

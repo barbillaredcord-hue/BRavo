@@ -1,7 +1,7 @@
 import { interpretNeed, rankListing } from '../lib/companion.js';
 import { neon } from '@neondatabase/serverless';
 
-const sql = neon(process.env.DATABASE_URL);
+
 
 const seed = [
   ['north-fight-lab','North Fight Lab','Entrenamiento','Muay Thai · San Nicolás','Principiantes · desde $850/mes','Clases guiadas para empezar desde cero, técnica, condición física y comunidad.','entrenar muay thai ejercicio gimnasio defensa personal condicion fisica clases principiante'],
@@ -17,30 +17,14 @@ const seed = [
   ['mercado-local','Mercado Local BRavo','Productos','Productos locales','Comparar opciones cercanas','Descubre productos por necesidad y compara condiciones antes de comprar.','comprar producto tienda precio comparar local']
 ];
 
-async function ensureCatalog(){
-  await sql`
-    CREATE TABLE IF NOT EXISTS bravo_listings (
-      id text PRIMARY KEY,
-      name text NOT NULL,
-      category text NOT NULL,
-      type text NOT NULL,
-      reference text NOT NULL,
-      reason text NOT NULL,
-      search_text text NOT NULL,
-      active boolean NOT NULL DEFAULT true,
-      created_at timestamptz NOT NULL DEFAULT now()
-    )
-  `;
-  for (const row of seed) {
-    await sql`
-      INSERT INTO bravo_listings (id,name,category,type,reference,reason,search_text)
-      VALUES (${row[0]},${row[1]},${row[2]},${row[3]},${row[4]},${row[5]},${row[6]})
-      ON CONFLICT (id) DO NOTHING
-    `;
-  }
+async function getDemoListings(sql){
+ const table=await sql`SELECT to_regclass('public.bravo_listings') AS listings`;
+ if(!table[0]?.listings)return seed.map(([id,name,category,type,reference,reason,search_text])=>({id,name,category,type,reference,reason,search_text}));
+ return await sql`SELECT id,name,category,type,reference,reason,search_text
+   FROM bravo_listings WHERE active=true ORDER BY created_at ASC`;
 }
 
-async function getApprovedPartners(){
+async function getApprovedPartners(sql){
   // Migration 003 may not have been applied yet. Keep demo search working.
   const availability=await sql`SELECT to_regclass('public.bravo_partners') AS partners, to_regclass('public.bravo_partner_services') AS services, to_regclass('public.bravo_partner_domains') AS domains`;
   if(!availability[0]?.partners||!availability[0]?.services||!availability[0]?.domains)return [];
@@ -58,13 +42,14 @@ async function getApprovedPartners(){
   `;
   return rows.map(r=>({...r,id:'partner:'+r.id,source:'partner',verified:false}));
 }
-async function getPublicCatalog(req,res){
+async function getPublicCatalog(req,res,sql){
  const id=typeof req.query?.id==='string'?req.query.id:'';
- if(id&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))return res.status(400).json({ok:false,error:'Identificador inválido'});
+ if((req.query?.id!==undefined&&typeof req.query.id!=='string')||(id&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))return res.status(400).json({ok:false,error:'Identificador inválido'});
  const t=await sql`SELECT to_regclass('public.bravo_partners') AS p,to_regclass('public.bravo_partner_services') AS s,to_regclass('public.bravo_partner_domains') AS d`;
  if(!t[0]?.p||!t[0]?.s||!t[0]?.d)return res.status(200).json({ok:true,partners:[],notice:'Catálogo aún no habilitado'});
  const partners=await sql`
  SELECT p.id,p.display_name,p.description,p.website_url,
+ (SELECT array_agg(lower(d.hostname)) FROM bravo_partner_domains d WHERE d.partner_id=p.id AND d.verified_at IS NOT NULL) AS verified_hosts,
  (SELECT json_agg(json_build_object('id',s.id,'title',s.title,'description',s.description,'category',s.category) ORDER BY s.created_at)
  FROM bravo_partner_services s WHERE s.partner_id=p.id AND s.active=true) AS services
  FROM bravo_partners p WHERE p.status='approved'
@@ -73,26 +58,25 @@ async function getPublicCatalog(req,res){
  AND EXISTS(SELECT 1 FROM bravo_partner_services s WHERE s.partner_id=p.id AND s.active=true)
  ORDER BY p.created_at DESC LIMIT 100`;
  if(id&&!partners.length)return res.status(404).json({ok:false,error:'Proveedor no disponible'});
- return res.status(200).json({ok:true,partners});
+ const safePartners=partners.map(({verified_hosts,website_url,...p})=>{
+  let verifiedUrl=null;
+  try{const url=new URL(website_url);if(url.protocol==='https:'&&!url.username&&!url.password&&verified_hosts?.includes(url.hostname.toLowerCase()))verifiedUrl=url.href;}catch{}
+  return {...p,website_url:verifiedUrl};
+ });
+ return res.status(200).json({ok:true,partners:safePartners});
 }
-export default async function handler(req,res){
+export function createSearchHandler(connect=()=>neon(process.env.DATABASE_URL)){return async function handler(req,res){
   if(req.method!=='GET'){
     res.setHeader('Allow','GET');
     return res.status(405).json({ok:false,error:'Method not allowed'});
   }
   try{
-    if(req.query?.catalog==='1')return await getPublicCatalog(req,res);
-    await ensureCatalog();
-    const q=String(req.query?.q||'').trim().toLowerCase().slice(0,200);
+    if(req.query?.catalog==='1')return await getPublicCatalog(req,res,connect());
+    const q=typeof req.query?.q==='string'?req.query.q.trim().toLowerCase().slice(0,200):'';
     if(!q) return res.status(400).json({ok:false,error:'Missing query'});
+    const sql=connect();
     const need=interpretNeed(q);
-    const rows=await sql`
-      SELECT id,name,category,type,reference,reason,search_text
-      FROM bravo_listings
-      WHERE active=true
-      ORDER BY created_at ASC
-    `;
-    const partnerRows=await getApprovedPartners();
+    const [rows,partnerRows]=await Promise.all([getDemoListings(sql),getApprovedPartners(sql)]);
     const all=[...partnerRows,...rows.map(r=>({...r,source:'demo',verified:false}))];
     const scored=all.map(r=>({...r,score:rankListing(r,need,q)}))
       .filter(r=>r.score>0).sort((a,b)=>b.score-a.score).slice(0,6);
@@ -103,10 +87,11 @@ export default async function handler(req,res){
         : 'Necesitamos un poco más de contexto para orientar tu búsqueda.',
       companion:need,
       results:scored.map(({search_text,score,...r})=>r),
-      catalog:{approvedPartners:partnerRows.length,demoResults:scored.filter(r=>r.source==='demo').length}
+      catalog:{approvedPartners:new Set(partnerRows.map(r=>r.partner_id)).size,demoResults:scored.filter(r=>r.source==='demo').length}
     });
   }catch(error){
     console.error('bravo search failed',error);
     return res.status(500).json({ok:false,error:'Unable to search'});
   }
-}
+}}
+export default createSearchHandler();

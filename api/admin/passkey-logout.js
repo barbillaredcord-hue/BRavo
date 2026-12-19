@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 export default async function handler(req,res){
  res.setHeader('Cache-Control','no-store');
  if(req.method!=='POST'){res.setHeader('Allow','POST');return res.status(405).json({ok:false,error:'Method not allowed'});}
+ if(!process.env.BRAVO_WEBAUTHN_ORIGIN||req.headers.origin!==process.env.BRAVO_WEBAUTHN_ORIGIN)return res.status(403).json({ok:false,error:'Origen no autorizado'});
  const cookie=String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('bravo_admin_session='));
  if(cookie&&process.env.DATABASE_URL){
   const token=cookie.slice('bravo_admin_session='.length);

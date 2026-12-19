@@ -15,6 +15,7 @@ const publicKeyBytes=value=>{
 export default async function handler(req,res){
  res.setHeader('Cache-Control','no-store');
  if(req.method!=='POST'){res.setHeader('Allow','POST');return error(res,405,'Method not allowed');}
+ if(!process.env.BRAVO_WEBAUTHN_ORIGIN||req.headers.origin!==process.env.BRAVO_WEBAUTHN_ORIGIN)return res.status(403).json({ok:false,error:'Origen no autorizado'});
  const rpID=process.env.BRAVO_WEBAUTHN_RP_ID;
  const origin=process.env.BRAVO_WEBAUTHN_ORIGIN;
  const email=(process.env.BRAVO_ADMIN_EMAIL||'').trim().toLowerCase();

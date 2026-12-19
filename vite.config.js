@@ -7,7 +7,8 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'index.html'),
         admin: resolve(__dirname, 'admin.html'),
-        partners: resolve(__dirname, 'partners.html')
+        partners: resolve(__dirname, 'partners.html'),
+        providers: resolve(__dirname, 'proveedores.html')
       }
     }
   }

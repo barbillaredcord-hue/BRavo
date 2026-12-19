@@ -3,9 +3,13 @@ import { authorizeAdmin } from '../../lib/adminAuth.js';
 const sql = neon(process.env.DATABASE_URL);
 
 export default async function handler(req, res) {
+  res.setHeader('Cache-Control','no-store');
+  if(!['GET','PATCH'].includes(req.method)){res.setHeader('Allow','GET, PATCH');return res.status(405).json({ok:false,error:'Method not allowed'});}
   try {
     const user = await authorizeAdmin(req);
     if (req.method === 'GET') {
+      const table=await sql`SELECT to_regclass('public.bravo_requests') AS requests`;
+      if(!table[0]?.requests)return res.status(200).json({ok:true,requests:[]});
       const rows = await sql`SELECT id, created_at, business, category, need, goal, details, contact, status FROM bravo_requests ORDER BY created_at DESC LIMIT 200`;
       return res.status(200).json({ ok: true, user: { email: user.email }, requests: rows });
     }
@@ -16,12 +20,14 @@ export default async function handler(req, res) {
       }
       const rows = await sql`UPDATE bravo_requests SET status = ${body.status} WHERE id = ${body.id} RETURNING id, status`;
       if (!rows.length) return res.status(404).json({ ok: false, error: 'Request not found' });
+      console.info('admin request status changed',{id:body.id,status:body.status});
       return res.status(200).json({ ok: true, request: rows[0] });
     }
     res.setHeader('Allow', 'GET, PATCH');
     return res.status(405).json({ ok: false, error: 'Method not allowed' });
   } catch (error) {
-    const status = error.status === 403 ? 403 : 401;
-    return res.status(status).json({ ok: false, error: status === 403 ? 'Forbidden' : 'Unauthorized' });
+    const status = [401,403,503].includes(error.status)?error.status:500;
+    if(status===500)console.error('admin requests failed');
+    return res.status(status).json({ok:false,error:status===403?'Forbidden':status===401?'Unauthorized':'No se pudo consultar solicitudes'});
   }
 }

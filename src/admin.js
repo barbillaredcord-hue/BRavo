@@ -1,19 +1,43 @@
-import { createAuthClient } from '@neondatabase/auth';
-let authClient=null;
-async function getAuthClient(){if(!authClient){const url=import.meta.env.VITE_NEON_AUTH_URL;if(!url)throw new Error('Google no está configurado');authClient=createAuthClient(url)}return authClient}
 let rows=[],stateFilter='all',categoryFilter='all',query='',selectedId=null;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const msg=t=>{const e=document.getElementById('msg');if(e)e.textContent=t||''};
-async function bearer(){const client=await getAuthClient();const s=await client.getSession();const t=s?.data?.session?.access_token||s?.data?.session?.accessToken||await client.getJWTToken?.();if(!t)throw new Error('No active session');return t}
-async function load(){let headers={};try{headers.Authorization='Bearer '+await bearer()}catch{}const r=await fetch('/api/admin/requests',{headers,credentials:'same-origin'});if(!r.ok)throw new Error(r.status===403?'Esta cuenta no tiene acceso al Admin.':'No se pudo cargar el Admin.');const d=await r.json();rows=d.requests||[];login.classList.add('hidden');admin.classList.remove('hidden');populateCategories();render(stateFilter)}
-async function google(){msg('Abriendo Google…');await (await getAuthClient()).signIn.social({provider:'google',callbackURL:location.origin+'/admin.html'})}
-async function signOut(){const r=await fetch('/api/admin/passkey-logout',{method:'POST',credentials:'same-origin'});if(!r.ok)throw new Error('No se pudo cerrar la sesión de passkey.');await getAuthClient().then(client=>client.signOut()).catch(()=>{});rows=[];admin.classList.add('hidden');login.classList.remove('hidden');msg('Sesión cerrada.')}
-async function updateStatus(id,status){let headers={'Content-Type':'application/json'};try{headers.Authorization='Bearer '+await bearer()}catch{}const r=await fetch('/api/admin/requests',{method:'PATCH',credentials:'same-origin',headers,body:JSON.stringify({id,status})});if(!r.ok)throw new Error('No se pudo actualizar el estado.');await load();select(id)}
+let authEpoch=0;
+let authenticated=false;
+function clearPrivate(){
+ authenticated=false;authEpoch++;rows=[];selectedId=null;stateFilter='all';categoryFilter='all';query='';
+ for(const id of ['requests','communityList','communityStatus','statsSummary','partnerEditorStatus','backupStatus'])document.getElementById(id)?.replaceChildren();
+ document.getElementById('partnerDrafts')?.replaceChildren(new Option('Selecciona un borrador',''));
+ for(const id of ['partnerForm','serviceForm'])document.getElementById(id)?.reset();
+ document.getElementById('detail').textContent='Selecciona una solicitud para ver sus detalles.';
+ document.getElementById('admin').classList.add('hidden');document.getElementById('login').classList.remove('hidden');
+}
+async function adminJson(url,options={}){
+ const epoch=authEpoch;
+ const response=await fetch(url,{...options,credentials:'same-origin',cache:'no-store'});
+ const data=await response.json();
+ if(epoch!==authEpoch)throw new Error('La sesión cambió.');
+ if(response.status===401&&authenticated){clearPrivate();msg('Tu sesión terminó. Entra nuevamente con tu passkey.');}
+ if(!response.ok)throw Object.assign(new Error(data.error||'No se pudo completar la operación.'),{status:response.status});
+ return data;
+}
+async function load(){
+ const d=await adminJson('/api/admin/requests');
+ rows=d.requests||[];authenticated=true;
+ login.classList.add('hidden');admin.classList.remove('hidden');populateCategories();render(stateFilter);
+}
+async function signOut(){
+ await adminJson('/api/admin/passkey-logout',{method:'POST'});
+ clearPrivate();msg('Sesión cerrada.');
+}
+async function updateStatus(id,status){
+ await adminJson('/api/admin/requests',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,status})});
+ await load();select(id);
+}
 function populateCategories(){const s=document.getElementById('categoryFilter');if(!s)return;const cats=[...new Set(rows.map(x=>x.category).filter(Boolean))];s.innerHTML='<option value="all">Todas las categorías</option>'+cats.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');s.value=categoryFilter}
 function statusClass(s){return s==='Nueva'?'new':s==='En proceso'?'progress':'closed'}
 function filtered(){return rows.filter(x=>(stateFilter==='all'||x.status===stateFilter)&&(categoryFilter==='all'||x.category===categoryFilter)&&(!query||[x.business,x.category,x.need,x.goal,x.details,x.contact].join(' ').toLowerCase().includes(query)))}
-function render(filter='all'){stateFilter=filter;total.textContent=rows.length;newCount.textContent=rows.filter(x=>x.status==='Nueva').length;progressCount.textContent=rows.filter(x=>x.status==='En proceso').length;closedCount.textContent=rows.filter(x=>x.status==='Cerrada').length;const items=filtered();requests.innerHTML=items.length?items.map((x,i)=>`<div class="row ${selectedId===x.id?'selected':''}" onclick="adminSelect('${esc(x.id)}')"><b>${String(i+1).padStart(3,'0')}</b><b>${esc(x.business)}</b><span><i class="pill cat">${esc(x.category)}</i></span><span>${esc(x.goal||x.need)}</span><span><i class="pill ${statusClass(x.status)}">${esc(x.status)}</i></span><span>${new Date(x.created_at||x.createdAt).toLocaleDateString('es-MX')}</span></div>`).join(''):'<div class="empty">Todavía no hay solicitudes en BRavo.</div>'}
-function select(id){selectedId=id;render(stateFilter);const x=rows.find(r=>r.id===id);if(!x)return;detail.innerHTML=`<h2>Detalle de la solicitud <span class="pill cat" style="float:right">#${esc(x.id)}</span></h2><dl><dt>Nombre</dt><dd>${esc(x.business)}</dd><dt>Contacto</dt><dd>${esc(x.contact)}</dd><dt>Categoría</dt><dd><span class="pill cat">${esc(x.category)}</span></dd><dt>Fecha</dt><dd>${new Date(x.created_at||x.createdAt).toLocaleString('es-MX')}</dd></dl><h3>Necesidad</h3><div class="message"><b>${esc(x.goal)}</b><br><br>${esc(x.need)}${x.details?'<br><br>'+esc(x.details):''}</div><label><b>Estado</b></label><select id="detailStatus"><option ${x.status==='Nueva'?'selected':''}>Nueva</option><option ${x.status==='En proceso'?'selected':''}>En proceso</option><option ${x.status==='Cerrada'?'selected':''}>Cerrada</option></select><label style="display:block;margin-top:14px"><b>Notas internas</b></label><textarea placeholder="Agregar una nota…"></textarea><button class="primary save" onclick="adminSaveDetail('${esc(x.id)}')">Guardar cambios</button>`}
+function render(filter='all'){stateFilter=filter;total.textContent=rows.length;newCount.textContent=rows.filter(x=>x.status==='Nueva').length;progressCount.textContent=rows.filter(x=>x.status==='En proceso').length;closedCount.textContent=rows.filter(x=>x.status==='Cerrada').length;const items=filtered();requests.innerHTML=items.length?items.map((x,i)=>`<div class="row ${selectedId===x.id?'selected':''}" data-request-id="${esc(x.id)}" role="button" tabindex="0"><b>${String(i+1).padStart(3,'0')}</b><b>${esc(x.business)}</b><span><i class="pill cat">${esc(x.category)}</i></span><span>${esc(x.goal||x.need)}</span><span><i class="pill ${statusClass(x.status)}">${esc(x.status)}</i></span><span>${new Date(x.created_at||x.createdAt).toLocaleDateString('es-MX')}</span></div>`).join(''):'<div class="empty">Todavía no hay solicitudes en BRavo.</div>';for(const row of requests.querySelectorAll('[data-request-id]')){const choose=()=>select(row.dataset.requestId);row.addEventListener('click',choose);row.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}})}}
+function select(id){const x=rows.find(r=>r.id===id);if(!x)return;selectedId=id;render(stateFilter);detail.innerHTML=`<h2>Detalle de la solicitud <span class="pill cat" style="float:right">#${esc(x.id)}</span></h2><dl><dt>Nombre</dt><dd>${esc(x.business)}</dd><dt>Contacto</dt><dd>${esc(x.contact)}</dd><dt>Categoría</dt><dd><span class="pill cat">${esc(x.category)}</span></dd><dt>Fecha</dt><dd>${new Date(x.created_at||x.createdAt).toLocaleString('es-MX')}</dd></dl><h3>Necesidad</h3><div class="message"><b>${esc(x.goal)}</b><br><br>${esc(x.need)}${x.details?'<br><br>'+esc(x.details):''}</div><label><b>Estado</b></label><select id="detailStatus"><option ${x.status==='Nueva'?'selected':''}>Nueva</option><option ${x.status==='En proceso'?'selected':''}>En proceso</option><option ${x.status==='Cerrada'?'selected':''}>Cerrada</option></select><button class="primary save" id="saveRequest" style="margin-top:14px">Guardar cambios</button>`;document.getElementById("saveRequest").addEventListener("click",()=>updateStatus(x.id,document.getElementById("detailStatus").value).catch(e=>alert(e.message)));if(matchMedia("(max-width:1000px)").matches)detail.scrollIntoView({block:"nearest",behavior:"smooth"})}
 
 const fromBase64url=value=>Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(value.length/4)*4,'=')),c=>c.charCodeAt(0));
 const toBase64url=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -35,13 +59,9 @@ async function passkeyLogin(){
 
 async function enrollPasskey(){
  if(!window.PublicKeyCredential||!navigator.credentials)throw new Error('Este navegador no admite passkeys.');
- const field=document.getElementById('bootstrapSecret');
- const secret=field?.value.trim();
- if(!secret||secret.length<43)throw new Error('Introduce el código privado de activación de Vercel.');
- msg('Preparando registro seguro…');
- const headers={Authorization:'Bearer '+secret,'Content-Type':'application/json'};
- const start=await fetch('/api/admin/passkey-register-options',{method:'POST',headers,credentials:'same-origin'});
- const data=await start.json();if(!start.ok)throw new Error(data.error||'No se pudo preparar el registro');
+ const headers={'Content-Type':'application/json'};
+ const status=document.getElementById('backupStatus');status.textContent='Preparando registro seguro…';
+ const data=await adminJson('/api/admin/passkey-register-options',{method:'POST',headers});
  const options=data.options;
  options.challenge=fromBase64url(options.challenge);
  options.user.id=fromBase64url(options.user.id);
@@ -51,14 +71,10 @@ async function enrollPasskey(){
  const response={id:credential.id,rawId:toBase64url(credential.rawId),type:credential.type,
  response:{attestationObject:toBase64url(credential.response.attestationObject),clientDataJSON:toBase64url(credential.response.clientDataJSON),transports:credential.response.getTransports?.()||[]},
  clientExtensionResults:credential.getClientExtensionResults()};
- const end=await fetch('/api/admin/passkey-register-verify',{method:'POST',headers,credentials:'same-origin',body:JSON.stringify({response})});
- const result=await end.json();if(!end.ok)throw new Error(result.error||'No se pudo completar el registro');
- field.value='';
- msg('Passkey registrada. Ahora selecciona «Entrar con passkey / Touch ID».');
+ await adminJson('/api/admin/passkey-register-verify',{method:'POST',headers,body:JSON.stringify({response})});
+ status.textContent='Credencial de respaldo registrada.';
 }
-window.adminEnrollPasskey=()=>enrollPasskey().catch(e=>{const field=document.getElementById('bootstrapSecret');if(field)field.value='';msg(e.message||'Error al registrar passkey')});
-
-
+window.adminEnrollPasskey=()=>enrollPasskey().catch(e=>{const status=document.getElementById('backupStatus');if(status)status.textContent=e.message+' Si tu sesión tiene más de cinco minutos, cierra sesión y vuelve a entrar.';});
 const adminViews=['requests','stats','community','settings'];
 window.adminView=async name=>{
  if(!adminViews.includes(name))return;
@@ -72,14 +88,13 @@ window.adminView=async name=>{
  if(name==='community')await window.adminRefreshCommunity();
  if(name==='stats'){
   const categories=[...new Set(rows.map(r=>r.category).filter(Boolean))];
-  document.getElementById('statsSummary').textContent=rows.length+' solicitudes en total · '+rows.filter(r=>r.status==='Nueva').length+' nuevas · '+categories.length+' categorías.';
+  document.getElementById('statsSummary').textContent=rows.length+' solicitudes cargadas (máximo 200) · '+rows.filter(r=>r.status==='Nueva').length+' nuevas · '+categories.length+' categorías.';
  }
 };
 window.adminReviewPartner=async(id,status,name)=>{
  const verb=status==='approved'?'APROBAR':'RECHAZAR';
  if(!confirm(verb+' la solicitud de '+name+'? Esta decisión es interna y no publica el negocio.'))return;
- const r=await fetch('/api/admin/partners',{method:'PATCH',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,status,confirmation:'REVISADO_MANUALMENTE'})});
- const data=await r.json();if(!r.ok){alert(data.error||'No se pudo guardar la revisión');return}
+ try{await adminJson('/api/admin/partners',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,status,confirmation:'REVISADO_MANUALMENTE'})});}catch(e){alert(e.message);return}
  await window.adminRefreshCommunity();
 };
 window.adminRefreshCommunity=async()=>{
@@ -87,11 +102,9 @@ window.adminRefreshCommunity=async()=>{
  const list=document.getElementById('communityList');
  status.textContent='Consultando solicitudes…';list.replaceChildren();
  try{
-  const r=await fetch('/api/admin/partners',{credentials:'same-origin',cache:'no-store'});
-  if(!r.ok)throw new Error('No se pudo consultar la bandeja de proveedores');
-  const data=await r.json();
+  const data=await adminJson('/api/admin/partners');
   const items=data.applications||[];
-  status.textContent=items.length+' solicitudes de proveedores (solo lectura).';
+  status.textContent=items.length+' solicitudes de proveedores (máximo 200).';
   if(!items.length){list.textContent='Todavía no hay solicitudes.';return}
   for(const item of items){
    const card=document.createElement('article');card.style.cssText='padding:15px 0;border-top:1px solid #dce5de';
@@ -115,30 +128,18 @@ window.adminRefreshCommunity=async()=>{
 
 window.adminPasskeyLogin=()=>passkeyLogin().catch(e=>msg(e.message||'No se pudo iniciar con passkey'));
 
-window.adminGoogleLogin=()=>google().catch(e=>msg(e.message||'No se pudo iniciar con Google.'));
-window.adminSignOut=()=>signOut().catch(e=>msg(e.message));window.adminRender=render;window.adminSelect=select;
+window.adminSignOut=()=>signOut().catch(e=>alert(e.message));window.adminRender=render;window.adminSelect=select;
 window.adminSearch=v=>{query=v.toLowerCase().trim();render(stateFilter)};
 window.adminCategory=v=>{categoryFilter=v;render(stateFilter)};
-window.adminSaveDetail=id=>updateStatus(id,document.getElementById('detailStatus').value).catch(e=>alert(e.message));
 window.addEventListener('DOMContentLoaded',async()=>{
-  try{
-    const params=new URLSearchParams(location.search);
-    const authError=params.get('error')||params.get('error_description');
-    if(authError){msg('Google devolvió un error: '+authError+'. Puedes utilizar una passkey ya registrada.');}
-
-    msg('Comprobando sesión…');
-    try{await load();if(!authError)msg('')}catch{if(!authError)msg('Inicia con una passkey registrada. Si es tu primer acceso, registra tu credencial administradora.');}
-  }catch(e){
-    msg(e.message==='No active session'?'':e.message);
-  }
+ msg('Comprobando sesión…');
+ try{await load();msg('')}catch(e){msg(e.status===401||e.status===403?'Inicia con una passkey registrada.':e.message)}
 });
-
 async function refreshPartnerDrafts(){
  const select=document.getElementById('partnerDrafts'),status=document.getElementById('partnerEditorStatus');
  if(!select)return;
  try{
-  const r=await fetch('/api/admin/partners?editor=1',{credentials:'same-origin'});
-  const data=await r.json();if(!r.ok)throw new Error(data.error||'No se pudo cargar el editor');
+  const data=await adminJson('/api/admin/partners?editor=1');
   select.replaceChildren(new Option('Selecciona un borrador',''));
   for(const p of data.partners.filter(p=>p.status==='draft'))select.add(new Option(p.display_name,p.id));
   status.textContent=data.partners.length+' negocios registrados; '+data.services.length+' servicios.';
@@ -152,8 +153,7 @@ for(const [formId,action] of [['partnerForm','create_partner'],['serviceForm','c
   const body=Object.fromEntries(new FormData(form));body.action=action;
   const button=form.querySelector('button[type=submit]');button.disabled=true;
   try{
-   const r=await fetch('/api/admin/partners?editor=1',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-   const data=await r.json();if(!r.ok)throw new Error(data.error||'No se pudo guardar');
+   const data=await adminJson('/api/admin/partners?editor=1',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
    form.reset();await refreshPartnerDrafts();status.textContent=data.notice||'Guardado';
   }catch(e){status.textContent=e.message}finally{button.disabled=false}
  });

@@ -7,5 +7,5 @@ export default function handler(req,res){
  const email=process.env.BRAVO_ADMIN_EMAIL;
  let valid=false;
  try{const url=new URL(origin);valid=url.protocol==='https:'&&url.hostname===rpId&&!url.username&&!url.password&&url.pathname==='/';}catch{}
- return res.status(200).json({ok:true,passkeyReady:false,configurationValid:Boolean(valid&&email),message:'WebAuthn aún no está habilitado. Falta registrar una credencial mediante un flujo autorizado y verificarla en servidor.'});
+ return res.status(200).json({ok:true,passkeyReady:null,configurationValid:Boolean(valid&&email),message:'La disponibilidad de una credencial se comprueba al iniciar sesión.'});
 }
