@@ -5,7 +5,7 @@ let authEpoch=0;
 let authenticated=false;
 function clearPrivate(){
  authenticated=false;authEpoch++;rows=[];selectedId=null;stateFilter='all';categoryFilter='all';query='';
- for(const id of ['requests','communityList','communityStatus','statsSummary','partnerEditorStatus','backupStatus'])document.getElementById(id)?.replaceChildren();
+ for(const id of ['requests','communityList','communityStatus','statsSummary','partnerEditorStatus','backupStatus','pilotStatus','pilotList'])document.getElementById(id)?.replaceChildren();
  document.getElementById('partnerDrafts')?.replaceChildren(new Option('Selecciona un borrador',''));
  for(const id of ['partnerForm','serviceForm'])document.getElementById(id)?.reset();
  document.getElementById('detail').textContent='Selecciona una solicitud para ver sus detalles.';
@@ -37,7 +37,7 @@ function populateCategories(){const s=document.getElementById('categoryFilter');
 function statusClass(s){return s==='Nueva'?'new':s==='En proceso'?'progress':'closed'}
 function filtered(){return rows.filter(x=>(stateFilter==='all'||x.status===stateFilter)&&(categoryFilter==='all'||x.category===categoryFilter)&&(!query||[x.business,x.category,x.need,x.goal,x.details,x.contact].join(' ').toLowerCase().includes(query)))}
 function render(filter='all'){stateFilter=filter;total.textContent=rows.length;newCount.textContent=rows.filter(x=>x.status==='Nueva').length;progressCount.textContent=rows.filter(x=>x.status==='En proceso').length;closedCount.textContent=rows.filter(x=>x.status==='Cerrada').length;const items=filtered();requests.innerHTML=items.length?items.map((x,i)=>`<div class="row ${selectedId===x.id?'selected':''}" data-request-id="${esc(x.id)}" role="button" tabindex="0"><b>${String(i+1).padStart(3,'0')}</b><b>${esc(x.business)}</b><span><i class="pill cat">${esc(x.category)}</i></span><span>${esc(x.goal||x.need)}</span><span><i class="pill ${statusClass(x.status)}">${esc(x.status)}</i></span><span>${new Date(x.created_at||x.createdAt).toLocaleDateString('es-MX')}</span></div>`).join(''):'<div class="empty">Todavía no hay solicitudes en BRavo.</div>';for(const row of requests.querySelectorAll('[data-request-id]')){const choose=()=>select(row.dataset.requestId);row.addEventListener('click',choose);row.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}})}}
-function select(id){const x=rows.find(r=>r.id===id);if(!x)return;selectedId=id;render(stateFilter);detail.innerHTML=`<h2>Detalle de la solicitud <span class="pill cat" style="float:right">#${esc(x.id)}</span></h2><dl><dt>Nombre</dt><dd>${esc(x.business)}</dd><dt>Contacto</dt><dd>${esc(x.contact)}</dd><dt>Categoría</dt><dd><span class="pill cat">${esc(x.category)}</span></dd><dt>Fecha</dt><dd>${new Date(x.created_at||x.createdAt).toLocaleString('es-MX')}</dd></dl><h3>Necesidad</h3><div class="message"><b>${esc(x.goal)}</b><br><br>${esc(x.need)}${x.details?'<br><br>'+esc(x.details):''}</div><label><b>Estado</b></label><select id="detailStatus"><option ${x.status==='Nueva'?'selected':''}>Nueva</option><option ${x.status==='En proceso'?'selected':''}>En proceso</option><option ${x.status==='Cerrada'?'selected':''}>Cerrada</option></select><button class="primary save" id="saveRequest" style="margin-top:14px">Guardar cambios</button>`;document.getElementById("saveRequest").addEventListener("click",()=>updateStatus(x.id,document.getElementById("detailStatus").value).catch(e=>alert(e.message)));if(matchMedia("(max-width:1000px)").matches)detail.scrollIntoView({block:"nearest",behavior:"smooth"})}
+function select(id){const x=rows.find(r=>r.id===id);if(!x)return;selectedId=id;render(stateFilter);detail.innerHTML=`<h2>Detalle de la solicitud <span class="pill cat" style="float:right">#${esc(x.id)}</span></h2><dl><dt>Nombre</dt><dd>${esc(x.business)}</dd><dt>Contacto</dt><dd>${esc(x.contact)}</dd><dt>Categoría</dt><dd><span class="pill cat">${esc(x.category)}</span></dd><dt>Fecha</dt><dd>${new Date(x.created_at||x.createdAt).toLocaleString('es-MX')}</dd></dl>${x.consent_version&&x.consented_at?'<p class="pill cat">Consentimiento de cotización registrado</p>':''}<h3>Necesidad</h3><div class="message"><b>${esc(x.goal)}</b><br><br>${esc(x.need)}${x.details?'<br><br>'+esc(x.details):''}</div><label><b>Estado</b></label><select id="detailStatus"><option ${x.status==='Nueva'?'selected':''}>Nueva</option><option ${x.status==='En proceso'?'selected':''}>En proceso</option><option ${x.status==='Cerrada'?'selected':''}>Cerrada</option></select><button class="primary save" id="saveRequest" style="margin-top:14px">Guardar cambios</button>`;document.getElementById("saveRequest").addEventListener("click",()=>updateStatus(x.id,document.getElementById("detailStatus").value).catch(e=>alert(e.message)));if(matchMedia("(max-width:1000px)").matches)detail.scrollIntoView({block:"nearest",behavior:"smooth"})}
 
 const fromBase64url=value=>Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(value.length/4)*4,'=')),c=>c.charCodeAt(0));
 const toBase64url=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -135,11 +135,36 @@ window.addEventListener('DOMContentLoaded',async()=>{
  msg('Comprobando sesión…');
  try{await load();msg('')}catch(e){msg(e.status===401||e.status===403?'Inicia con una passkey registrada.':e.message)}
 });
+function renderPilotProfiles(data){
+ const root=document.getElementById('pilotList'),status=document.getElementById('pilotStatus');
+ if(!root||!status)return;
+ root.replaceChildren();status.textContent=data.pilotReady?'Perfiles gestionados por BRavo':'Migración piloto 005 pendiente. Las cotizaciones seguirán pausadas.';
+ if(!data.pilotReady)return;
+ for(const p of data.pilots||[]){
+  const card=document.createElement('article');card.style.cssText='border:1px solid #dce5de;border-radius:14px;padding:16px;margin:12px 0';
+  const title=document.createElement('h3');title.textContent=p.display_name;card.append(title);
+  const info=document.createElement('p');info.textContent=p.published_at&&p.quotes_enabled?'Publicado · cotizaciones habilitadas':'No publicado · cotizaciones pausadas';card.append(info);
+  const services=document.createElement('ul');
+  for(const s of (data.services||[]).filter(s=>s.partner_id===p.partner_id)){
+   const item=document.createElement('li');item.textContent=s.title+' — '+s.description;services.append(item);
+  }
+  card.append(services);
+  const publish=!p.published_at;
+  const button=document.createElement('button');button.type='button';button.className=publish?'primary':'outline';button.textContent=publish?'Publicar perfil y habilitar cotizaciones':'Suspender perfil y cotizaciones';
+  button.addEventListener('click',async()=>{
+   if(!confirm((publish?'Confirmo que soy responsable del negocio y autorizo publicar sus servicios y recibir cotizaciones: ':'Suspender la publicación y nuevas cotizaciones de: ')+p.display_name+'?'))return;
+   button.disabled=true;
+   try{const result=await adminJson('/api/admin/partners?editor=1',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:publish?'publish_pilot':'suspend_pilot',partnerId:p.partner_id,confirmation:'CONFIRMO_PERFIL_PILOTO'})});await refreshPartnerDrafts();status.textContent=result.notice||'Guardado'}catch(e){status.textContent=e.message}finally{button.disabled=false}
+  });
+  card.append(button);root.append(card);
+ }
+}
 async function refreshPartnerDrafts(){
  const select=document.getElementById('partnerDrafts'),status=document.getElementById('partnerEditorStatus');
  if(!select)return;
  try{
   const data=await adminJson('/api/admin/partners?editor=1');
+  renderPilotProfiles(data);
   select.replaceChildren(new Option('Selecciona un borrador',''));
   for(const p of data.partners.filter(p=>p.status==='draft'))select.add(new Option(p.display_name,p.id));
   status.textContent=data.partners.length+' negocios registrados; '+data.services.length+' servicios.';

@@ -10,7 +10,7 @@ export default async function handler(req, res) {
     if (req.method === 'GET') {
       const table=await sql`SELECT to_regclass('public.bravo_requests') AS requests`;
       if(!table[0]?.requests)return res.status(200).json({ok:true,requests:[]});
-      const rows = await sql`SELECT id, created_at, business, category, need, goal, details, contact, status FROM bravo_requests ORDER BY created_at DESC LIMIT 200`;
+      const rows = await sql`SELECT id, created_at, business, category, need, goal, details, contact, status, to_jsonb(r)->>'consent_version' AS consent_version, to_jsonb(r)->>'consented_at' AS consented_at FROM bravo_requests r ORDER BY created_at DESC LIMIT 200`;
       return res.status(200).json({ ok: true, user: { email: user.email }, requests: rows });
     }
     if (req.method === 'PATCH') {

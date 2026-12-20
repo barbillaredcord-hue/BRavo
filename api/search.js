@@ -1,5 +1,6 @@
 import { interpretNeed, rankListing } from '../lib/companion.js';
 import { neon } from '@neondatabase/serverless';
+import { listPilotCatalog,listPilotServices } from '../lib/pilotMarketplace.js';
 
 
 
@@ -26,7 +27,7 @@ async function getDemoListings(sql){
 
 async function getApprovedPartners(sql){
   // Migration 003 may not have been applied yet. Keep demo search working.
-  const availability=await sql`SELECT to_regclass('public.bravo_partners') AS partners, to_regclass('public.bravo_partner_services') AS services, to_regclass('public.bravo_partner_domains') AS domains`;
+  const availability=await sql`SELECT to_regclass('public.bravo_partners') AS partners, to_regclass('public.bravo_partner_services') AS services, to_regclass('public.bravo_partner_domains') AS domains, to_regclass('public.bravo_pilot_profiles') AS pilot`;
   if(!availability[0]?.partners||!availability[0]?.services||!availability[0]?.domains)return [];
   const rows=await sql`
     SELECT s.id::text AS id,p.display_name AS name,s.category,
@@ -40,12 +41,15 @@ async function getApprovedPartners(sql){
       AND EXISTS (SELECT 1 FROM bravo_partner_domains d WHERE d.partner_id=p.id AND d.verified_at IS NOT NULL)
     ORDER BY s.created_at DESC LIMIT 250
   `;
-  return rows.map(r=>({...r,id:'partner:'+r.id,source:'partner',verified:false}));
+  const pilot=availability[0]?.pilot?await listPilotServices(sql):[];
+  const pilotIds=new Set(pilot.map(r=>r.partner_id));
+  return [...pilot.map(r=>({...r,id:'pilot:'+r.service_id,source:'pilot',verified:false})),
+    ...rows.filter(r=>!pilotIds.has(r.partner_id)).map(r=>({...r,id:'partner:'+r.id,source:'partner',verified:false,quotes_enabled:false}))];
 }
 async function getPublicCatalog(req,res,sql){
  const id=typeof req.query?.id==='string'?req.query.id:'';
  if((req.query?.id!==undefined&&typeof req.query.id!=='string')||(id&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))return res.status(400).json({ok:false,error:'Identificador inválido'});
- const t=await sql`SELECT to_regclass('public.bravo_partners') AS p,to_regclass('public.bravo_partner_services') AS s,to_regclass('public.bravo_partner_domains') AS d`;
+ const t=await sql`SELECT to_regclass('public.bravo_partners') AS p,to_regclass('public.bravo_partner_services') AS s,to_regclass('public.bravo_partner_domains') AS d,to_regclass('public.bravo_pilot_profiles') AS pilot`;
  if(!t[0]?.p||!t[0]?.s||!t[0]?.d)return res.status(200).json({ok:true,partners:[],notice:'Catálogo aún no habilitado'});
  const partners=await sql`
  SELECT p.id,p.display_name,p.description,p.website_url,
@@ -57,13 +61,15 @@ async function getPublicCatalog(req,res,sql){
  AND EXISTS(SELECT 1 FROM bravo_partner_domains d WHERE d.partner_id=p.id AND d.verified_at IS NOT NULL)
  AND EXISTS(SELECT 1 FROM bravo_partner_services s WHERE s.partner_id=p.id AND s.active=true)
  ORDER BY p.created_at DESC LIMIT 100`;
- if(id&&!partners.length)return res.status(404).json({ok:false,error:'Proveedor no disponible'});
- const safePartners=partners.map(({verified_hosts,website_url,...p})=>{
+ const pilot=t[0]?.pilot?await listPilotCatalog(sql,id):[];
+ const pilotIds=new Set(pilot.map(p=>p.id));
+ if(id&&!partners.length&&!pilot.length)return res.status(404).json({ok:false,error:'Proveedor no disponible'});
+ const safePartners=partners.filter(p=>!pilotIds.has(p.id)).map(({verified_hosts,website_url,...p})=>{
   let verifiedUrl=null;
   try{const url=new URL(website_url);if(url.protocol==='https:'&&!url.username&&!url.password&&verified_hosts?.includes(url.hostname.toLowerCase()))verifiedUrl=url.href;}catch{}
-  return {...p,website_url:verifiedUrl};
+  return {...p,website_url:verifiedUrl,profile_type:'external',quotes_enabled:false};
  });
- return res.status(200).json({ok:true,partners:safePartners});
+ return res.status(200).json({ok:true,partners:[...pilot.map(p=>({...p,profile_type:'pilot',website_url:null})),...safePartners]});
 }
 export function createSearchHandler(connect=()=>neon(process.env.DATABASE_URL)){return async function handler(req,res){
   if(req.method!=='GET'){

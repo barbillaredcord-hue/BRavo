@@ -1,21 +1,32 @@
 import { neon } from '@neondatabase/serverless';
 import { authorizeAdmin } from '../../lib/adminAuth.js';
+import { pilotSchemaReady,listPilotAdmin,changePilotPublication } from '../../lib/pilotMarketplace.js';
 const sql=neon(process.env.DATABASE_URL);
 const json=(res,status,body)=>res.status(status).json(body);
 const clean=(v,n)=>typeof v==='string'?v.trim().slice(0,n):'';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-async function partnerEditor(req,res){
+async function partnerEditor(req,res,admin){
  const sql=neon(process.env.DATABASE_URL);
   const t=await sql`SELECT to_regclass('public.bravo_partners') AS partners,to_regclass('public.bravo_partner_services') AS services`;
   if(!t[0]?.partners||!t[0]?.services)return res.status(409).json({ok:false,error:'Falta aplicar la migración 003_bravo_partners.sql en Neon.'});
   if(req.method==='GET'){
    const partners=await sql`SELECT id,display_name,description,website_url,status,created_at FROM bravo_partners ORDER BY created_at DESC LIMIT 100`;
    const services=await sql`SELECT id,partner_id,title,description,category,active FROM bravo_partner_services ORDER BY created_at DESC LIMIT 300`;
-   return res.status(200).json({ok:true,partners,services});
+   const pilotReady=await pilotSchemaReady(sql);
+   const pilots=pilotReady?await listPilotAdmin(sql):[];
+   return res.status(200).json({ok:true,partners,services,pilotReady,pilots});
   }
   if(req.headers.origin!==process.env.BRAVO_WEBAUTHN_ORIGIN)return res.status(403).json({ok:false,error:'Origen no autorizado'});
   if(Number(req.headers['content-length']||0)>8192)return res.status(413).json({ok:false,error:'Datos demasiado grandes'});
   const b=req.body||{};
+  if(['publish_pilot','suspend_pilot'].includes(b.action)){
+   const publish=b.action==='publish_pilot';
+   if(typeof b.partnerId!=='string'||!uuid.test(b.partnerId)||b.confirmation!=='CONFIRMO_PERFIL_PILOTO')return res.status(400).json({ok:false,error:'Confirma el perfil piloto'});
+   if(!await pilotSchemaReady(sql))return res.status(409).json({ok:false,error:'Falta aplicar la migración piloto 005'});
+   const changed=await changePilotPublication(sql,{partnerId:b.partnerId,publish,actor:admin.email});
+   if(!changed)return res.status(409).json({ok:false,error:'No se pudo cambiar la publicación del piloto'});
+   return res.status(200).json({ok:true,notice:publish?'Perfil y cotizaciones piloto publicados':'Perfil y nuevas cotizaciones pausados'});
+  }
   if(b.action==='create_partner'){
    const name=clean(b.name,120),description=clean(b.description,1200),website=clean(b.website,300);
    if(name.length<3)return res.status(400).json({ok:false,error:'El nombre requiere al menos 3 caracteres'});
@@ -40,7 +51,7 @@ export default async function handler(req,res){
  if(!allowed.includes(req.method)){res.setHeader('Allow',allowed.join(', '));return json(res,405,{ok:false,error:'Method not allowed'});}
  try{
   const admin=await authorizeAdmin(req);
-  if(editor)return await partnerEditor(req,res);
+  if(editor)return await partnerEditor(req,res,admin);
   const table=await sql`SELECT to_regclass('public.bravo_partner_applications') AS table_name`;
   if(!table[0]?.table_name)return req.method==='GET'?json(res,200,{ok:true,applications:[],notice:'Todavía no hay solicitudes.'}):json(res,409,{ok:false,error:'No existe la bandeja de proveedores'});
   if(req.method==='GET'){
