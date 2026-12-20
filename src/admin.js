@@ -156,7 +156,8 @@ function renderPilotProfiles(data){
    button.disabled=true;
    try{const result=await adminJson('/api/admin/partners?editor=1',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:publish?'publish_pilot':'suspend_pilot',partnerId:p.partner_id,confirmation:'CONFIRMO_PERFIL_PILOTO'})});await refreshPartnerDrafts();status.textContent=result.notice||'Guardado'}catch(e){status.textContent=e.message}finally{button.disabled=false}
   });
-  card.append(button);root.append(card);
+  card.append(button);
+  renderBusinessAccess(card,p,data,status);root.append(card);
  }
 }
 async function refreshPartnerDrafts(){
@@ -185,3 +186,36 @@ for(const [formId,action] of [['partnerForm','create_partner'],['serviceForm','c
 }
 const oldAdminView=window.adminView;
 window.adminView=async name=>{await oldAdminView(name);if(name==='community')await refreshPartnerDrafts()};
+
+function renderBusinessAccess(card,p,data,status){
+ const area=document.createElement('section');area.style.cssText='border-top:1px solid #dce5de;margin-top:16px;padding-top:12px';
+ const title=document.createElement('h4');title.textContent='Accesos Business Center';area.append(title);card.append(area);
+ if(!data.accessReady){area.append(document.createTextNode('Migración 006 pendiente.'));return}
+ const action=async(body,button)=>{
+  button.disabled=true;
+  try{
+   const result=await adminJson('/api/admin/partners?editor=1',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,partnerId:p.partner_id,confirmation:'CONFIRMO_ACCESO_PROVEEDOR'})});
+   await refreshPartnerDrafts();
+   if(result.token){
+    // Display the one-time code only in the current authenticated UI (never in URLs or storage).
+    const target=[...document.querySelectorAll('[data-access-partner]')].find(x=>x.dataset.accessPartner===p.partner_id);
+    if(!target||!authenticated)return;
+    const notice=document.createElement('p');notice.textContent='Invitación creada para '+result.invite.label+'. Expira en 30 minutos. Entrégala únicamente a la persona autorizada.';
+    const code=document.createElement('input');code.readOnly=true;code.value=result.token;code.setAttribute('aria-label','Código de invitación de un solo uso');code.style.width='100%';
+    const copy=document.createElement('button');copy.type='button';copy.className='outline';copy.textContent='Copiar código';copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(code.value);copy.textContent='Código copiado'}catch{code.select();copy.textContent='Selecciona y copia el código'}});
+    const hide=document.createElement('button');hide.type='button';hide.className='outline';hide.textContent='Ocultar código';hide.addEventListener('click',()=>{code.value='';notice.remove();code.remove();copy.remove();hide.remove()});
+    target.append(notice,code,copy,hide);
+   }else status.textContent=result.notice||'Acceso actualizado';
+  }catch(e){status.textContent=e.message+' Para cambiar accesos, inicia sesión de nuevo con tu passkey si han pasado más de cinco minutos.'}
+  finally{button.disabled=false}
+ };
+ area.dataset.accessPartner=p.partner_id;
+ const add=document.createElement('button');add.type='button';add.className='primary';add.textContent='Crear invitación privada';add.disabled=p.status!=='approved'||!p.published_at;
+ add.addEventListener('click',()=>{const label=prompt('Nombre de la persona autorizada para '+p.display_name);if(!label||label.trim().length<2)return;if(!confirm('¿Autorizar acceso a las nuevas cotizaciones de '+p.display_name+' para '+label+'?'))return;action({action:'business_invite',label},add)});area.append(add);
+ for(const m of (data.access?.members||[]).filter(m=>m.partner_id===p.partner_id&&!m.revoked_at)){
+  const row=document.createElement('p');row.textContent=m.label+' · Passkey registrada ';const revoke=document.createElement('button');revoke.className='outline';revoke.textContent='Revocar acceso';revoke.addEventListener('click',()=>{if(confirm('Revocar acceso y sesiones de '+m.label+'?'))action({action:'business_revoke',id:m.id},revoke)});row.append(revoke);area.append(row)
+ }
+ for(const i of (data.access?.invites||[]).filter(i=>i.partner_id===p.partner_id)){
+  const row=document.createElement('p');row.textContent=i.label+' · Invitación pendiente ';const revoke=document.createElement('button');revoke.className='outline';revoke.textContent='Cancelar';revoke.addEventListener('click',()=>{if(confirm('Cancelar invitación para '+i.label+'?'))action({action:'business_cancel_invite',id:i.id},revoke)});row.append(revoke);area.append(row)
+ }
+}

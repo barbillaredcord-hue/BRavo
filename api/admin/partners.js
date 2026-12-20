@@ -1,5 +1,6 @@
 import { neon } from '@neondatabase/serverless';
 import { authorizeAdmin } from '../../lib/adminAuth.js';
+import { businessReady, listBusinessAccess, manageBusinessAccess } from '../../lib/businessAdmin.js';
 import { pilotSchemaReady,listPilotAdmin,changePilotPublication } from '../../lib/pilotMarketplace.js';
 const sql=neon(process.env.DATABASE_URL);
 const json=(res,status,body)=>res.status(status).json(body);
@@ -14,11 +15,17 @@ async function partnerEditor(req,res,admin){
    const services=await sql`SELECT id,partner_id,title,description,category,active FROM bravo_partner_services ORDER BY created_at DESC LIMIT 300`;
    const pilotReady=await pilotSchemaReady(sql);
    const pilots=pilotReady?await listPilotAdmin(sql):[];
-   return res.status(200).json({ok:true,partners,services,pilotReady,pilots});
+   const accessReady=await businessReady(sql);
+   const access=accessReady?await listBusinessAccess(sql):{members:[],invites:[]};
+   return res.status(200).json({ok:true,partners,services,pilotReady,pilots,accessReady,access});
   }
   if(req.headers.origin!==process.env.BRAVO_WEBAUTHN_ORIGIN)return res.status(403).json({ok:false,error:'Origen no autorizado'});
   if(Number(req.headers['content-length']||0)>8192)return res.status(413).json({ok:false,error:'Datos demasiado grandes'});
   const b=req.body||{};
+  if(['business_invite','business_revoke','business_cancel_invite'].includes(b.action)){
+   await authorizeAdmin(req,{recent:true,db:sql});
+   return res.status(200).json({ok:true,...await manageBusinessAccess(sql,b,admin.email)});
+  }
   if(['publish_pilot','suspend_pilot'].includes(b.action)){
    const publish=b.action==='publish_pilot';
    if(typeof b.partnerId!=='string'||!uuid.test(b.partnerId)||b.confirmation!=='CONFIRMO_PERFIL_PILOTO')return res.status(400).json({ok:false,error:'Confirma el perfil piloto'});
@@ -66,5 +73,5 @@ export default async function handler(req,res){
   if(!changed.length)return json(res,409,{ok:false,error:'La solicitud ya fue procesada o no existe'});
   console.info('partner application reviewed',{id,status,admin:admin.email});
   return json(res,200,{ok:true,application:changed[0],notice:'Decisión interna; no publica negocios ni activa suscripciones.'});
- }catch(e){if(![401,403,503].includes(e.status))console.error('partner admin request failed');return json(res,[401,403,503].includes(e.status)?e.status:500,{ok:false,error:'No se pudo completar la operación administrativa'});}
+ }catch(e){if(![401,403,503].includes(e.status))console.error('partner admin request failed');return json(res,[400,401,403,404,409,503].includes(e.status)?e.status:500,{ok:false,error:[400,404,409].includes(e.status)?e.message:'No se pudo completar la operación administrativa'});}
 }
