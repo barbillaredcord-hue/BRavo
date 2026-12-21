@@ -45,7 +45,7 @@ function authenticator(){
 test('Business Center: real PostgreSQL and signed WebAuthn, independent provider sessions',async t=>{
  const db=new PGlite();
  try{
-  for(const name of ['003_bravo_partners.sql','004_bravo_admin_passkeys.sql','005_bravo_pilot_marketplace.sql','006_bravo_business_center.sql','006_bravo_business_center.sql'])await db.exec(migration(name));
+  for(const name of ['003_bravo_partners.sql','004_bravo_admin_passkeys.sql','005_bravo_pilot_marketplace.sql','006_bravo_business_center.sql','006_bravo_business_center.sql','007_bravo_customer_center.sql'])await db.exec(migration(name));
   const sql=async(strings,...values)=>(await db.query(strings.reduce((a,s,i)=>a+s+(i<values.length?'$'+(i+1):''),''),values)).rows;
   const portal=createBusinessHandler(()=>sql),quote=createRequestHandler(()=>sql);
   const call=async(body,cookie='',extra={},method='POST')=>{const r=res();await portal({method,headers:{...headers,cookie,...extra},body},r);return r};

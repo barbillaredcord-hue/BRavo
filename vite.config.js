@@ -9,7 +9,8 @@ export default defineConfig({
         admin: resolve(__dirname, 'admin.html'),
         partners: resolve(__dirname, 'partners.html'),
         providers: resolve(__dirname, 'proveedores.html'),
-        business: resolve(__dirname, 'business.html')
+        business: resolve(__dirname, 'business.html'),
+        customer: resolve(__dirname, 'customer.html')
       }
     }
   }

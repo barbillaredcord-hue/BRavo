@@ -1,19 +1,27 @@
-import { PILOT_CONSENT, uuidPattern } from '../lib/quotePolicy.js';
+import { PILOT_CONSENT, CUSTOMER_CONSENT, uuidPattern } from '../lib/quotePolicy.js';
 const byId=id=>document.getElementById(id);
 const root=byId('catalog'),status=byId('status'),panel=byId('quotePanel'),form=byId('quoteForm');
 const el=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text??'';if(cls)n.className=cls;return n};
 const params=new URLSearchParams(location.search);
-let selected=null,attempt=null,sending=false;
+let selected=null,attempt=null,sending=false,accountAvailable=false;
+const guestConsent='Autorizo a BRavo a registrar y compartir mi correo y los detalles de esta solicitud exclusivamente con el proveedor seleccionado para responder y dar seguimiento a esta cotización.';
+const accountConsent=guestConsent+' También autorizo vincular la solicitud a mi cuenta y registrar los mensajes de la conversación privada con el proveedor.';
+function updateConsent(){byId('consentText').textContent=byId('quoteAccount').checked?accountConsent:guestConsent;byId('quoteConsent').checked=false}
+byId('quoteAccount').addEventListener('change',updateConsent);
+async function checkAccount(){
+ try{const r=await fetch('/api/requests?customer=1&session=1',{cache:'no-store',credentials:'same-origin'});accountAvailable=r.ok;byId('accountOption').hidden=!accountAvailable;byId('accountHint').hidden=accountAvailable;if(accountAvailable&&params.get('account')==='1'){byId('quoteAccount').checked=true;updateConsent()}}catch{}
+}
 function showQuote(partner,service){
  if(sending||partner.profile_type!=='pilot'||!partner.quotes_enabled||!uuidPattern.test(service.id))return;
- selected={partner,service};attempt=null;form.reset();byId('quoteStatus').textContent='';
+ selected={partner,service};attempt=null;form.reset();byId('quoteAccount').checked=accountAvailable&&params.get('account')==='1';updateConsent();byId('quoteStatus').textContent='';
  byId('quoteService').textContent=partner.display_name+' · '+service.title;
  panel.hidden=false;panel.scrollIntoView({behavior:'smooth',block:'start'});byId('quoteEmail').focus({preventScroll:true});
 }
 byId('quoteClose').addEventListener('click',()=>{if(sending)return;panel.hidden=true;selected=null;attempt=null;form.reset();byId('quoteStatus').textContent=''});
 form.addEventListener('submit',async event=>{
  event.preventDefault();if(!selected||sending||!form.reportValidity())return;
- const body={serviceId:selected.service.id,contactEmail:byId('quoteEmail').value.trim(),goal:byId('quoteGoal').value.trim(),details:byId('quoteDetails').value.trim(),consent:byId('quoteConsent').checked,consentVersion:PILOT_CONSENT,website_check:byId('websiteCheck').value};
+ const accountQuote=accountAvailable&&byId('quoteAccount').checked;
+ const body={accountQuote,serviceId:selected.service.id,contactEmail:byId('quoteEmail').value.trim(),goal:byId('quoteGoal').value.trim(),details:byId('quoteDetails').value.trim(),consent:byId('quoteConsent').checked,consentVersion:accountQuote?CUSTOMER_CONSENT:PILOT_CONSENT,website_check:byId('websiteCheck').value};
  const signature=JSON.stringify(body);
  if(!attempt||attempt.signature!==signature)attempt={signature,id:crypto.randomUUID()};
  body.clientRequestId=attempt.id;
@@ -22,7 +30,7 @@ form.addEventListener('submit',async event=>{
   const response=await fetch('/api/requests',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});
   const data=await response.json();
   if(!response.ok||!data.ok)throw new Error(data.error||'No se pudo enviar');
-  form.reset();attempt=null;byId('quoteStatus').textContent='Solicitud recibida. Folio: '+data.requestId;
+  form.reset();updateConsent();attempt=null;byId('quoteStatus').textContent='Solicitud recibida. Folio: '+data.requestId;if(accountQuote){const a=el('a',' Ver mis cotizaciones');a.href='/customer.html';byId('quoteStatus').append(a)}
  }catch(error){byId('quoteStatus').textContent=error.message||'No se pudo enviar. Intenta nuevamente.'}
  finally{sending=false;button.disabled=false;button.textContent='Enviar solicitud';byId('quoteClose').disabled=false}
 });
@@ -53,4 +61,4 @@ async function load(){
   }
  }catch(error){status.textContent=error.message||'No se pudo cargar el catálogo'}
 }
-load();
+checkAccount();load();

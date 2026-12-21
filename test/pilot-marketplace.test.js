@@ -22,8 +22,11 @@ test('pilot HTTP handlers and migration with real embedded PostgreSQL',async t=>
  const db=new PGlite();
  try{
   await db.exec(migration('003_bravo_partners.sql'));
+  await db.exec(migration('004_bravo_admin_passkeys.sql'));
   await db.exec(migration('005_bravo_pilot_marketplace.sql'));
   await db.exec(migration('005_bravo_pilot_marketplace.sql')); // idempotent, no duplicate seeds
+  await db.exec(migration('006_bravo_business_center.sql'));
+  await db.exec(migration('007_bravo_customer_center.sql'));
   const sql=async(strings,...values)=>{const statement=strings.reduce((acc,part,i)=>acc+part+(i<values.length?'$'+(i+1):''),'');return (await db.query(statement,values)).rows};
   const search=createSearchHandler(()=>sql),quotes=createRequestHandler(()=>sql);
   const get=async query=>{const r=res();await search({method:'GET',query},r);return r};

@@ -1,7 +1,9 @@
 import { neon } from '@neondatabase/serverless';
 import { authActions,handleBusinessAuth,sessionHash,clearCookie,requireBusinessSchema } from '../lib/businessAuth.js';
 import { clean,error,validUUID } from '../lib/businessAdmin.js';
-import { PILOT_CONSENT } from '../lib/quotePolicy.js';
+import { conversation } from '../lib/customerMessages.js';
+import { requireCustomerSchema } from '../lib/customerAuth.js';
+import { PILOT_CONSENT,CUSTOMER_CONSENT } from '../lib/quotePolicy.js';
 async function identity(sql,hash){
  const rows=await sql`SELECT m.id,m.partner_id,m.label,p.display_name,p.description FROM bravo_business_sessions s
  JOIN bravo_business_members m ON m.id=s.member_id JOIN bravo_partners p ON p.id=m.partner_id JOIN bravo_pilot_profiles pp ON pp.partner_id=p.id
@@ -15,8 +17,8 @@ async function dashboard(sql,hash){
  JOIN bravo_business_members m ON m.id=s.member_id JOIN bravo_partners p ON p.id=m.partner_id JOIN bravo_pilot_profiles pp ON pp.partner_id=p.id
  WHERE s.token_hash=${hash} AND s.revoked_at IS NULL AND s.expires_at>now() AND m.revoked_at IS NULL AND p.status='approved' AND pp.published_at IS NOT NULL
  ), leads AS (
- SELECT r.id,r.created_at,r.need,r.goal,r.details,r.contact,r.status FROM bravo_requests r JOIN auth a ON a.partner_id=r.partner_id
- WHERE r.consent_version=${PILOT_CONSENT} AND r.consented_at IS NOT NULL
+ SELECT r.id,r.created_at,r.need,r.goal,r.details,r.contact,r.status,(r.customer_id IS NOT NULL AND r.consent_version=${CUSTOMER_CONSENT}) AS has_chat FROM bravo_requests r JOIN auth a ON a.partner_id=r.partner_id
+ WHERE r.consent_version IN (${PILOT_CONSENT},${CUSTOMER_CONSENT}) AND r.consented_at IS NOT NULL
  ), services AS (
  SELECT s.id,s.title,s.description,s.category,s.active,s.provider_enabled FROM bravo_partner_services s JOIN auth a ON a.partner_id=s.partner_id ORDER BY s.created_at,s.id LIMIT 100
  )
@@ -38,7 +40,7 @@ async function mutate(sql,hash,b){
    SELECT m.id,m.partner_id FROM bravo_business_members m JOIN bravo_business_sessions s ON s.member_id=m.id JOIN bravo_partners p ON p.id=m.partner_id JOIN bravo_pilot_profiles pp ON pp.partner_id=p.id
    WHERE s.token_hash=${hash} AND m.id=${member}::uuid AND m.revoked_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>now() AND p.status='approved' AND pp.published_at IS NOT NULL FOR SHARE OF m,s,p,pp
   ), changed AS (
-   UPDATE bravo_requests r SET status=${b.status} FROM auth a WHERE r.partner_id=a.partner_id AND r.id=${b.id} AND r.consent_version=${PILOT_CONSENT} AND r.consented_at IS NOT NULL RETURNING r.id,r.partner_id
+   UPDATE bravo_requests r SET status=${b.status} FROM auth a WHERE r.partner_id=a.partner_id AND r.id=${b.id} AND r.consent_version IN (${PILOT_CONSENT},${CUSTOMER_CONSENT}) AND r.consented_at IS NOT NULL RETURNING r.id,r.partner_id
   ), audit AS (
    INSERT INTO bravo_business_audit(partner_id,member_id,event,actor,entity_id) SELECT partner_id,${member}::uuid,'lead_status',${member},id FROM changed
   ) SELECT id FROM changed`;
@@ -102,6 +104,7 @@ export function createBusinessHandler(connect=()=>neon(process.env.DATABASE_URL)
    }
    if(authActions.includes(b.action)){const sql=connect();await requireBusinessSchema(sql);return res.status(200).json({ok:true,...await handleBusinessAuth(sql,req,res,b)})}
    const hash=sessionHash(req),sql=connect();await requireBusinessSchema(sql);
+   if(['thread','message-send'].includes(b.action)){await requireCustomerSchema(sql);return res.status(200).json({ok:true,...await conversation(sql,{side:'provider',hash,body:b})})}
    return res.status(200).json({ok:true,...await mutate(sql,hash,b)});
   }catch(e){const expected=[400,401,403,404,409,415,429,503].includes(e.status);if(!expected)console.error('business center request failed');return res.status(expected?e.status:503).json({ok:false,error:expected?e.message:'Business Center no disponible. Intenta nuevamente.'})}
  };
