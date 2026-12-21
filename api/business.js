@@ -1,6 +1,7 @@
 import { neon } from '@neondatabase/serverless';
 import { authActions,handleBusinessAuth,sessionHash,clearCookie,requireBusinessSchema } from '../lib/businessAuth.js';
 import { clean,error,validUUID } from '../lib/businessAdmin.js';
+import { commercial,commercialActions } from '../lib/commercialEngine.js';
 import { conversation } from '../lib/customerMessages.js';
 import { requireCustomerSchema } from '../lib/customerAuth.js';
 import { PILOT_CONSENT,CUSTOMER_CONSENT } from '../lib/quotePolicy.js';
@@ -104,6 +105,7 @@ export function createBusinessHandler(connect=()=>neon(process.env.DATABASE_URL)
    }
    if(authActions.includes(b.action)){const sql=connect();await requireBusinessSchema(sql);return res.status(200).json({ok:true,...await handleBusinessAuth(sql,req,res,b)})}
    const hash=sessionHash(req),sql=connect();await requireBusinessSchema(sql);
+   if(commercialActions.includes(b.action))return res.status(200).json({ok:true,...await commercial(sql,{side:'provider',hash,body:b})});
    if(['thread','message-send'].includes(b.action)){await requireCustomerSchema(sql);return res.status(200).json({ok:true,...await conversation(sql,{side:'provider',hash,body:b})})}
    return res.status(200).json({ok:true,...await mutate(sql,hash,b)});
   }catch(e){const expected=[400,401,403,404,409,415,429,503].includes(e.status);if(!expected)console.error('business center request failed');return res.status(expected?e.status:503).json({ok:false,error:expected?e.message:'Business Center no disponible. Intenta nuevamente.'})}

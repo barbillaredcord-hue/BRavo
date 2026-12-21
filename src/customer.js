@@ -1,3 +1,5 @@
+import { commercialWidget } from './commercial.js';
+import './commercial.css';
 import { threadWidget } from './thread.js';
 const $=id=>document.getElementById(id),el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
 const b64=v=>btoa(String.fromCharCode(...new Uint8Array(v))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -31,7 +33,7 @@ async function load(){
  $('stats').replaceChildren(...[['Total','total'],['Nuevas','new'],['En proceso','in_progress'],['Cerradas','closed']].map(([name,key])=>{const x=el('div',null,'stat');x.append(el('p',name),el('strong',String(model.stats[key]||0)));return x}));
  const leads=$('leads');leads.replaceChildren();if(!model.requests.length){leads.append(el('p','Aún no tienes cotizaciones. Solicita una desde el marketplace.','empty'));return}
  for(const item of model.requests){
-  const card=el('article',null,'lead'),top=el('div',null,'lead-top'),title=el('div');title.append(el('h3',item.business),el('small',item.need+' · '+new Date(item.created_at).toLocaleDateString('es-MX')));top.append(title,el('span',item.status,'pill'));card.append(top,el('p',item.goal),el('p',item.details||''),el('small','Folio '+item.id),threadWidget({id:item.id,api,ownSide:'customer'}));leads.append(card)
+  const card=el('article',null,'lead'),top=el('div',null,'lead-top'),title=el('div');title.append(el('h3',item.business),el('small',item.need+' · '+new Date(item.created_at).toLocaleDateString('es-MX')));top.append(title,el('span',item.status,'pill'));card.append(top,el('p',item.goal),el('p',item.details||''),el('small','Folio '+item.id),commercialWidget({id:item.id,api,side:'customer'}),threadWidget({id:item.id,api,ownSide:'customer'}));leads.append(card)
  }
 }
 async function run(button,fn){if(busy)return;busy=true;button.disabled=true;try{await fn()}catch(e){status(model?'message':'loginStatus',e.message,true)}finally{busy=false;button.disabled=false}}
