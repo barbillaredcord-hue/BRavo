@@ -1,3 +1,4 @@
+import { projectCenter,projectActions,projectBodyLimit } from '../lib/projectCenter.js';
 import { neon } from '@neondatabase/serverless';
 import { authActions,handleBusinessAuth,sessionHash,clearCookie,requireBusinessSchema } from '../lib/businessAuth.js';
 import { clean,error,validUUID } from '../lib/businessAdmin.js';
@@ -96,7 +97,7 @@ export function createBusinessHandler(connect=()=>neon(process.env.DATABASE_URL)
    if(req.method==='POST'){
     if(!process.env.BRAVO_WEBAUTHN_ORIGIN||req.headers?.origin!==process.env.BRAVO_WEBAUTHN_ORIGIN)throw error(403,'Origen no autorizado');
     if(!/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type']||''))throw error(415,'Formato no permitido');
-    if(!b||typeof b!=='object'||Array.isArray(b)||Buffer.byteLength(JSON.stringify(b))>32768)throw error(400,'Solicitud inválida');
+    if(!b||typeof b!=='object'||Array.isArray(b)||Buffer.byteLength(JSON.stringify(b))>projectBodyLimit(b))throw error(400,'Solicitud inválida');
    }
    if(req.method==='GET') {const hash=sessionHash(req),sql=connect();await requireBusinessSchema(sql);return res.status(200).json({ok:true,...await dashboard(sql,hash)})}
    if(b.action==='logout'){
@@ -105,6 +106,7 @@ export function createBusinessHandler(connect=()=>neon(process.env.DATABASE_URL)
    }
    if(authActions.includes(b.action)){const sql=connect();await requireBusinessSchema(sql);return res.status(200).json({ok:true,...await handleBusinessAuth(sql,req,res,b)})}
    const hash=sessionHash(req),sql=connect();await requireBusinessSchema(sql);
+   if(projectActions.includes(b.action))return res.status(200).json({ok:true,...await projectCenter(sql,{side:'provider',hash,body:b})});
    if(commercialActions.includes(b.action))return res.status(200).json({ok:true,...await commercial(sql,{side:'provider',hash,body:b})});
    if(['thread','message-send'].includes(b.action)){await requireCustomerSchema(sql);return res.status(200).json({ok:true,...await conversation(sql,{side:'provider',hash,body:b})})}
    return res.status(200).json({ok:true,...await mutate(sql,hash,b)});
