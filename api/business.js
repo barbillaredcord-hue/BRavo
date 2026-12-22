@@ -1,3 +1,4 @@
+import { operationsCenter,operationsActions } from '../lib/operationsCenter.js';
 import { projectCenter,projectActions,projectBodyLimit } from '../lib/projectCenter.js';
 import { neon } from '@neondatabase/serverless';
 import { authActions,handleBusinessAuth,sessionHash,clearCookie,requireBusinessSchema } from '../lib/businessAuth.js';
@@ -106,6 +107,7 @@ export function createBusinessHandler(connect=()=>neon(process.env.DATABASE_URL)
    }
    if(authActions.includes(b.action)){const sql=connect();await requireBusinessSchema(sql);return res.status(200).json({ok:true,...await handleBusinessAuth(sql,req,res,b)})}
    const hash=sessionHash(req),sql=connect();await requireBusinessSchema(sql);
+   if(operationsActions.includes(b.action))return res.status(200).json({ok:true,...await operationsCenter(sql,{side:'provider',hash,body:b})});
    if(projectActions.includes(b.action))return res.status(200).json({ok:true,...await projectCenter(sql,{side:'provider',hash,body:b})});
    if(commercialActions.includes(b.action))return res.status(200).json({ok:true,...await commercial(sql,{side:'provider',hash,body:b})});
    if(['thread','message-send'].includes(b.action)){await requireCustomerSchema(sql);return res.status(200).json({ok:true,...await conversation(sql,{side:'provider',hash,body:b})})}

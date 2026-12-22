@@ -9,11 +9,11 @@ const events={quote_sent:'Presupuesto enviado',quote_accepted:'Presupuesto acept
 const btn=(text,fn,cls='ghost')=>{const b=el('button',text,cls);b.type='button';b.addEventListener('click',fn);return b};
 function field(label,input){const l=el('label',label);l.className='ce-field';l.append(input);return l}
 function input(type,placeholder,max){const n=el('input');n.type=type;n.placeholder=placeholder;if(max)n.maxLength=max;return n}
-export function commercialWidget({id,api,side}){
+export function commercialWidget({id,api,side,initiallyOpen=false}){
  const provider=side==='provider',root=el('section',null,'ce-root'),toggle=btn('Ver presupuesto y proyecto',()=>{
   content.hidden=!content.hidden;toggle.textContent=content.hidden?'Ver presupuesto y proyecto':'Ocultar presupuesto y proyecto';if(!content.hidden&&!loaded)load()
  }),content=el('div'),feedback=el('p',null,'note'),body=el('div',null,'ce-content');
- content.hidden=true;
+ content.hidden=!initiallyOpen;if(initiallyOpen)toggle.textContent='Ocultar presupuesto y proyecto';
  const refresh=btn('Actualizar expediente',()=>load());
  content.append(refresh,feedback,body);root.append(toggle,content);
  let pending=false,loaded=false,model=null;
@@ -87,5 +87,6 @@ export function commercialWidget({id,api,side}){
    const timeline=el('section',null,'ce-section');timeline.append(el('h3','Historial comercial'));for(const event of model.timeline){const e=el('div',null,'ce-event');e.append(el('strong',events[event.event]||event.event),el('p','Presupuesto '+event.version+(event.stage?' · '+labels[event.stage]:'')+' · '+date(event.created_at),'note'));if(event.note)e.append(el('p',event.note));timeline.append(e)}body.append(timeline)
   }
  }
+ if(initiallyOpen)queueMicrotask(()=>{if(root.isConnected)load()});
  return root
 }

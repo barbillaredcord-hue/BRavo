@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { randomUUID,randomBytes } from 'node:crypto';
+import { PGlite } from '@electric-sql/pglite';
+import { createBusinessHandler } from '../api/business.js';
+import { createRequestHandler } from '../api/requests.js';
+import { changePilotPublication } from '../lib/pilotMarketplace.js';
+import { digest } from '../lib/businessAdmin.js';
+import { CUSTOMER_CONSENT,PILOT_CONSENT } from '../lib/quotePolicy.js';
+import { priceQuote } from '../lib/commercialPricing.js';
+const origin='https://bravo.example.test';
+process.env.BRAVO_WEBAUTHN_ORIGIN=origin;process.env.BRAVO_WEBAUTHN_RP_ID='bravo.example.test';
+const A='4d5f8b63-d49f-4a41-9e10-5a66ba211001',B='4d5f8b63-d49f-4a41-9e10-5a66ba211002',SA='a11c0001-2c77-4d3c-8c10-000000000001',SB='b05c0001-2c77-4d3c-8c10-000000000001';
+const headers={origin,'content-type':'application/json','x-vercel-forwarded-for':'192.0.2.97'};
+const migration=n=>readFileSync(new URL('../db/migrations/'+n,import.meta.url),'utf8');
+const res=()=>({code:0,headers:{},setHeader(k,v){this.headers[k]=v;return this},status(code){this.code=code;return this},json(body){this.body=body;return this}});
+const line=(over={})=>({description:'Vidrio a medida',unit:'m²',quantity:'1.250',unitPrice:'1599.99',...over});
+test('Operations Center: tenant-local notifications, persistent receipts, agenda and alerts',async t=>{
+ const db=new PGlite();
+ try{
+  for(const n of ['003_bravo_partners.sql','004_bravo_admin_passkeys.sql','005_bravo_pilot_marketplace.sql','006_bravo_business_center.sql','007_bravo_customer_center.sql','008_bravo_commercial_engine.sql','009_bravo_project_center.sql','010_bravo_operations.sql','010_bravo_operations.sql'])await db.exec(migration(n));
+  const sql=async(strings,...values)=>(await db.query(strings.reduce((a,s,i)=>a+s+(i<values.length?'$'+(i+1):''),''),values)).rows;
+  const customerHandler=createRequestHandler(()=>sql),providerHandler=createBusinessHandler(()=>sql);
+  const call=async(side,body,cookie='',extra={})=>{const r=res();await (side==='customer'?customerHandler:providerHandler)({method:'POST',query:side==='customer'?{customer:'1'}:{},headers:{...headers,cookie,...extra},body},r);return r};
+  const customer=(body,cookie,extra)=>call('customer',body,cookie,extra),provider=(body,cookie,extra)=>call('provider',body,cookie,extra);
+  const token=()=>randomBytes(32).toString('base64url');
+  const createCustomer=async()=>{
+   const id=randomUUID(),secret=token();
+   await sql`INSERT INTO bravo_customers(id,credential_id,public_key) VALUES(${id}::uuid,${id},decode('00','hex'))`;
+   await sql`INSERT INTO bravo_customer_sessions(token_hash,customer_id,expires_at) VALUES(${digest(secret)},${id}::uuid,now()+interval '8 hours')`;
+   return {id,cookie:'__Host-bravo_customer_session='+secret};
+  };
+  const createProvider=async partner=>{
+   const id=randomUUID(),secret=token();
+   await sql`INSERT INTO bravo_business_invites(id,partner_id,label,token_hash,created_by,expires_at,consumed_at) VALUES(${id}::uuid,${partner}::uuid,'Prueba',${digest(token())},'test',now()+interval '1 hour',now())`;
+   await sql`INSERT INTO bravo_business_members(id,partner_id,label,credential_id,public_key) VALUES(${id}::uuid,${partner}::uuid,'Prueba',${id},decode('00','hex'))`;
+   await sql`INSERT INTO bravo_business_sessions(token_hash,member_id,expires_at) VALUES(${digest(secret)},${id}::uuid,now()+interval '8 hours')`;
+   return {id,cookie:'__Host-bravo_business_session='+secret};
+  };
+  await changePilotPublication(sql,{partnerId:A,publish:true,actor:'test'});await changePilotPublication(sql,{partnerId:B,publish:true,actor:'test'});
+  const cA=await createCustomer(),cB=await createCustomer(),pA=await createProvider(A),pB=await createProvider(B),pA2=await createProvider(A);
+  const request=async(service,c,account=true)=>{
+   const r=res();await customerHandler({method:'POST',headers:{...headers,cookie:c.cookie},body:{serviceId:service,contactEmail:randomUUID()+'@example.test',goal:'Cotizar proyecto de prueba',details:'Prueba aislada',clientRequestId:randomUUID(),consent:true,consentVersion:account?CUSTOMER_CONSENT:PILOT_CONSENT,accountQuote:account}},r);assert.equal(r.code,201,JSON.stringify(r.body));return r.body.requestId;
+  };
+  const leadA=await request(SA,cA),leadB=await request(SB,cB),guest=await request(SA,cA,false),leadOther=await request(SA,cB);
+  const send=(id=leadA,over={})=>({action:'quote-send',id,clientOperationId:randomUUID(),items:[line()],validityDays:15,terms:'Incluye instalación.',...over});
+  const view={action:'operations-view'},read=keys=>({action:'operations-read',keys});
+  const ok=r=>{assert.equal(r.code,200,JSON.stringify(r.body));return r.body.operations};
+  const pv=()=>provider(view,pA.cookie),cv=()=>customer(view,cA.cookie);
+  const action=(a,over={})=>({action:a,id:leadA,clientOperationId:randomUUID(),...over});
+  const kind=(m,k)=>m.notifications.find(n=>n.kind===k);
+  let task,quote,project,soonKey,staleKey;
+  await t.test('migration is additive, origin/session enforced, own consented requests only',async()=>{
+   assert.equal((await sql`SELECT count(*)::int n FROM bravo_notification_receipts`)[0].n,0);
+   assert.equal((await customer(view,'')).code,401);
+   assert.equal((await provider(view,'')).code,401);
+   assert.equal((await provider(view,pA.cookie,{origin:'https://invalid.test'})).code,403);
+   const model=ok(await pv());assert.deepEqual(new Set(model.notifications.map(n=>n.request_id)),new Set([leadA,leadOther]));
+   assert.equal(model.notificationStats.unread,2);assert.equal(model.projectStats.active,0);
+   assert.equal(ok(await provider(view,pB.cookie)).notifications[0].request_id,leadB);
+   assert.equal(ok(await cv()).notifications.length,0);
+   assert.equal(model.notifications.some(n=>n.request_id===guest),false);
+  });
+  await t.test('commercial and message notifications, per-user read receipts without duplicates or foreign writes',async()=>{
+   const sent=await provider(send(),pA.cookie);assert.equal(sent.code,200,JSON.stringify(sent.body));quote=sent.body.commercial.quotes[0];
+   const q=kind(ok(await cv()),'quote_sent');assert.ok(q);assert.equal(q.request_id,leadA);
+   assert.equal(kind(ok(await pv()),'quote_sent'),undefined);
+   assert.equal(kind(ok(await customer(view,cB.cookie)),'quote_sent'),undefined);
+   assert.equal((await customer(read([q.key]),cB.cookie)).code,404);
+   assert.equal((await customer(read([q.key,'foreign-key']),cA.cookie)).code,404);
+   assert.equal(kind(ok(await cv()),'quote_sent').read_at,null);
+   assert.equal((await customer(read([q.key,q.key]),cA.cookie)).code,400);
+   const first=kind(ok(await customer(read([q.key]),cA.cookie)),'quote_sent');
+   assert.ok(first.read_at);assert.equal(kind(ok(await customer(read([q.key]),cA.cookie)),'quote_sent').read_at,first.read_at);
+   const source=kind(ok(await pv()),'request_received');
+   assert.ok(kind(ok(await provider(read([source.key]),pA.cookie)),'request_received').read_at||ok(await pv()).notifications.find(n=>n.key===source.key).read_at);
+   assert.equal(ok(await provider(view,pA2.cookie)).notifications.find(n=>n.key===source.key).read_at,null);
+   const msg=await customer({action:'message-send',id:leadA,clientMessageId:randomUUID(),message:'Privado de prueba'},cA.cookie);assert.equal(msg.code,200,JSON.stringify(msg.body));
+   const event=kind(ok(await pv()),'message_received');assert.ok(event);assert.equal(JSON.stringify(event).includes('Privado de prueba'),false);assert.equal(kind(ok(await cv()),'message_received'),undefined);
+   assert.equal((await provider(read([event.key]),pB.cookie)).code,404);
+   const accepted=await customer({action:'quote-accept',id:leadA,quoteId:quote.id,confirm:true},cA.cookie);assert.equal(accepted.code,200);project=accepted.body.commercial.project;
+   assert.ok(kind(ok(await pv()),'quote_accepted'));assert.equal(ok(await cv()).projectStats.active,1);
+  });
+  await t.test('24-hour reminder and overdue transition calculated on server, independent keys and no duplicates',async()=>{
+   const scheduled=await provider(action('project-installation-create',{kind:'installation',title:'Instalar cancel',scheduledAt:new Date(Date.now()+3600000).toISOString()}),pA.cookie);assert.equal(scheduled.code,200,JSON.stringify(scheduled.body));task=scheduled.body.projectCenter.installations[0];
+   const upcoming=ok(await cv());assert.equal(upcoming.taskStats.upcoming,1);assert.equal(upcoming.agenda[0].id,task.id);assert.equal(upcoming.agenda[0].overdue,false);assert.ok(kind(upcoming,'installation_scheduled'));soonKey=kind(upcoming,'installation_soon').key;
+   assert.equal(kind(ok(await customer(read([soonKey]),cA.cookie)),'installation_soon').key,soonKey);
+   assert.ok(kind(ok(await cv()),'installation_soon').read_at);
+   assert.equal(ok(await pv()).taskStats.upcoming,1);assert.equal(kind(ok(await pv()),'installation_soon').read_at,null);
+   assert.equal(ok(await customer(view,cB.cookie)).agenda.length,0);
+   await sql`UPDATE bravo_project_installations SET scheduled_at=now()-interval '1 hour' WHERE id=${task.id}::uuid`;
+   const overdue=ok(await cv());assert.equal(overdue.taskStats.overdue,1);assert.equal(overdue.agenda[0].overdue,true);assert.equal(kind(overdue,'installation_soon'),undefined);assert.notEqual(kind(overdue,'installation_overdue').key,soonKey);assert.equal(kind(overdue,'installation_overdue').read_at,null);
+   assert.equal((await customer(read([soonKey]),cA.cookie)).code,404);
+   const start=await provider(action('project-installation-update',{installationId:task.id,status:'in_progress'}),pA.cookie);assert.equal(start.code,200);assert.equal(ok(await cv()).taskStats.overdue,0);assert.equal(ok(await cv()).taskStats.in_progress,1);assert.equal(kind(ok(await cv()),'installation_overdue'),undefined);
+   const end=await provider(action('project-installation-update',{installationId:task.id,status:'completed'}),pA.cookie);assert.equal(end.code,200);assert.equal(ok(await cv()).agenda.length,0);
+  });
+  await t.test('stale alert uses project activity and disappears on progress; delivery and evidence notifications',async()=>{
+   await sql`UPDATE bravo_commercial_projects SET updated_at=now()-interval '8 days' WHERE id=${project.id}::uuid`;
+   await sql`UPDATE bravo_project_events SET created_at=now()-interval '8 days' WHERE project_id=${project.id}::uuid`;
+   const stale=ok(await pv());assert.equal(stale.projectStats.stale,1);staleKey=kind(stale,'project_stale').key;
+   assert.equal(kind(ok(await cv()),'project_stale'),undefined);
+   assert.ok(kind(ok(await provider(read([staleKey]),pA.cookie)),'project_stale').read_at);
+   assert.equal((await provider({action:'project-stage',id:leadA,stage:'planning'},pA.cookie)).code,200);
+   assert.equal(kind(ok(await pv()),'project_stale'),undefined);
+   assert.equal(kind(ok(await cv()),'project_stage').detail,'planning');
+   const uploaded=await provider(action('project-evidence-add',{filename:'evidencia.pdf',mime:'application/pdf',category:'progress',content:Buffer.from('%PDF-1.4\n%%EOF').toString('base64')}),pA.cookie);assert.equal(uploaded.code,200,JSON.stringify(uploaded.body));
+   assert.ok(kind(ok(await cv()),'evidence_added'));assert.equal(kind(ok(await pv()),'evidence_added'),undefined);
+   for(const stage of ['in_progress','ready','completed'])assert.equal((await provider({action:'project-stage',id:leadA,stage},pA.cookie)).code,200);
+   const pending=ok(await cv());assert.equal(pending.projectStats.awaiting_delivery,1);assert.ok(kind(pending,'delivery_pending'));
+   assert.equal((await customer(action('project-delivery-review',{confirm:true,decision:'accepted'}),cA.cookie)).code,200);
+   const complete=ok(await cv());assert.equal(complete.projectStats.confirmed,1);assert.equal(kind(complete,'delivery_pending'),undefined);assert.ok(kind(ok(await pv()),'delivery_accepted'));
+  });
+  await t.test('suspension preserves historical customer data, provider and revoked sessions denied',async()=>{
+   await changePilotPublication(sql,{partnerId:A,publish:false,actor:'test'});
+   assert.equal((await pv()).code,401);const history=ok(await cv());assert.equal(history.projects[0].active,false);assert.ok(kind(history,'evidence_added'));assert.equal(history.agenda.length,0);
+   await sql`UPDATE bravo_customers SET revoked_at=now() WHERE id=${cA.id}::uuid`;
+   assert.equal((await cv()).code,401);
+  });
+ }finally{await db.close()}
+});
