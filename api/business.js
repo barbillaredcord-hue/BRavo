@@ -1,4 +1,4 @@
-import { erpBridge,bridgeActions,machineBridge } from '../lib/erpBridge.js';
+import { erpBridge,bridgeActions,machineBridge,persistentMachineBridge } from '../lib/erpBridge.js';
 import { operationsCenter,operationsActions } from '../lib/operationsCenter.js';
 import { projectCenter,projectActions,projectBodyLimit } from '../lib/projectCenter.js';
 import { neon } from '@neondatabase/serverless';
@@ -97,11 +97,13 @@ export function createBusinessHandler(connect=()=>neon(process.env.DATABASE_URL)
   if(!['GET','POST'].includes(req.method)){res.setHeader('Allow','GET, POST');return res.status(405).json({ok:false,error:'Método no permitido'})}
   try{
    const b=req.body;
-   if(req.query?.bridge==='1'){
+   if(['1','2'].includes(req.query?.bridge)){
     if(req.method!=='POST')throw error(405,'Método no permitido');
     if(req.headers?.origin)throw error(403,'Integración exclusiva de servidor a servidor');
     if(!/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type']||''))throw error(415,'Formato no permitido');
     if(!b||typeof b!=='object'||Array.isArray(b)||Buffer.byteLength(JSON.stringify(b))>16384)throw error(400,'Solicitud inválida');
+    if(req.query.bridge==='1'&&process.env.BRAVO_LEGACY_ERP_BRIDGE!=='enabled')throw error(401,'Usa el código únicamente para activar la conexión permanente en Empresas BRavo');
+    if(req.query.bridge==='2')return res.status(200).json({ok:true,...await persistentMachineBridge(connect(),{headers:req.headers,body:b})});
     const auth=req.headers?.authorization;const token=typeof auth==='string'&&auth.startsWith('Bearer ')?auth.slice(7):null;
     return res.status(200).json({ok:true,...await machineBridge(connect(),{token,body:b})});
    }

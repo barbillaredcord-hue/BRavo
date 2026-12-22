@@ -1,7 +1,7 @@
 import { neon } from '@neondatabase/serverless';
 import { authorizeAdmin } from '../../lib/adminAuth.js';
 import { businessReady, listBusinessAccess, manageBusinessAccess } from '../../lib/businessAdmin.js';
-import { pilotSchemaReady,listPilotAdmin,changePilotPublication } from '../../lib/pilotMarketplace.js';
+import { pilotSchemaReady,listPilotAdmin,changePilotPublication,enrollCompany } from '../../lib/pilotMarketplace.js';
 import { PARTNER_PHONE_CONSENT } from '../../lib/contactPhone.js';
 const sql=neon(process.env.DATABASE_URL);
 const json=(res,status,body)=>res.status(status).json(body);
@@ -26,6 +26,13 @@ async function partnerEditor(req,res,admin){
   if(['business_invite','business_revoke','business_cancel_invite'].includes(b.action)){
    await authorizeAdmin(req,{recent:true,db:sql});
    return res.status(200).json({ok:true,...await manageBusinessAccess(sql,b,admin.email)});
+  }
+  if(b.action==='enroll_company'){
+   await authorizeAdmin(req,{recent:true,db:sql});
+   if(typeof b.partnerId!=='string'||!uuid.test(b.partnerId)||b.confirmation!=='CONFIRMO_EMPRESA_BRAVO')return res.status(400).json({ok:false,error:'Confirma la empresa revisada'});
+   const enrolled=await enrollCompany(sql,{partnerId:b.partnerId});
+   if(!enrolled)return res.status(409).json({ok:false,error:'Se requiere un negocio en borrador con servicios y sin perfil previo'});
+   return res.status(200).json({ok:true,notice:'Empresa registrada para revisión; no se publicó ni se habilitó acceso'});
   }
   if(['publish_pilot','suspend_pilot'].includes(b.action)){
    const publish=b.action==='publish_pilot';

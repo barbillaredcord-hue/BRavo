@@ -13,20 +13,23 @@ export function bridgeConnectionWidget({api}){
  async function run(action,payload={}){
   if(pending)return;pending=true;feedback.textContent='Consultando…';clearSecret();
   try{const r=await api({action,...payload});if(!root.isConnected)return;model=r.connection;render();feedback.textContent=r.notice||'';
-   if(r.token){const label=el('p','Código temporal (30 minutos). Pégalo en BRTuNegocio → Configuración → Integraciones.','note'),field=el('input');field.readOnly=true;field.type='text';field.autocomplete='off';field.value=r.token;field.setAttribute('aria-label','Código temporal de ERP');
+   if(r.token){const label=el('p','Código de vinculación de un solo uso (30 minutos). Pégalo en BRTuNegocio → Empresas BRavo.','note'),field=el('input');field.readOnly=true;field.type='text';field.autocomplete='off';field.value=r.token;field.setAttribute('aria-label','Código temporal de ERP');
     const copy=button('Copiar código',async()=>{try{await navigator.clipboard.writeText(field.value);feedback.textContent='Código copiado. No lo compartas.'}catch{field.select();feedback.textContent='Selecciona y copia el código manualmente.'}}),hide=button('Ocultar código',clearSecret);secretBox.append(label,field,copy,hide);secretBox.hidden=false;
    }
   }catch(e){if(root.isConnected)feedback.textContent=e.message||'No se pudo conectar'}finally{pending=false}
  }
  function render(){
   body.replaceChildren();
-  if(model){body.append(el('p','Workspace: '+model.workspace_id,'note'),el('p',model.shared_projects+' expedientes compartidos · '+(model.token_active?'Código vigente hasta '+date(model.expires_at):'Sin código vigente'),'note'))}
+  if(model){body.append(el('p','Workspace: '+model.workspace_id,'note'),el('p',model.shared_projects+' expedientes compartidos · '+(model.connected?'Conexión permanente activa':model.token_active?'Código vigente hasta '+date(model.expires_at):'Pendiente de vincular'),'note'))}
+  if(model?.connected){
+   body.append(el('p','La conexión se conserva al cerrar sesión o recargar. Solo los administradores autorizados del workspace pueden consultar tus solicitudes y expedientes.','note'),button('Actualizar conexión',()=>run('bridge-view')),button('Desvincular ERP',()=>{if(confirm('¿Desvincular este proveedor? Se conservará el historial y se necesitará otro código para volver a conectar.'))run('bridge-disconnect',{confirm:true})}));return;
+  }
   const form=el('form'),workspace=el('input'),label=el('label','Identificador del workspace de BRTuNegocio'),submit=el('button',model?'Generar nuevo código temporal':'Vincular workspace y generar código','primary');workspace.type='text';workspace.required=true;workspace.maxLength=36;workspace.value=model?.workspace_id||'';workspace.readOnly=!!model;workspace.placeholder='UUID mostrado en Integraciones de BRTuNegocio';
   submit.type='submit';label.append(workspace);form.append(label,el('p','La conexión es exclusiva de este proveedor. Confirma que el workspace pertenece a tu negocio. Para generar el código, inicia sesión con tu passkey hace menos de cinco minutos.','note'),submit);
   form.addEventListener('submit',async e=>{e.preventDefault();if(pending||!form.reportValidity())return;if(!confirm('¿Vincular este proveedor al workspace indicado y emitir un código temporal? El vínculo de workspace quedará fijo.'))return;submit.disabled=true;await run('bridge-token',{workspaceId:workspace.value.trim(),confirm:true});submit.disabled=false});
   body.append(form);
   if(model?.token_active)body.append(button('Revocar código',()=>{if(confirm('¿Revocar el código actual de integración?'))run('bridge-revoke',{confirm:true})}));
-  body.append(el('p','El código no se guarda en el navegador y solo autoriza las solicitudes y proyectos que compartas expresamente. No transfieras el código a terceros.','note'));
+  body.append(el('p','El código se consume al activar la conexión; no se guarda en el navegador. La conexión solo permite consultar las solicitudes y proyectos compartidos expresamente. No transfieras el código a terceros.','note'));
  }
  return root;
 }

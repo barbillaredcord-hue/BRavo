@@ -140,6 +140,12 @@ function renderPilotProfiles(data){
  if(!root||!status)return;
  root.replaceChildren();status.textContent=data.pilotReady?'Perfiles gestionados por BRavo':'Migración piloto 005 pendiente. Las cotizaciones seguirán pausadas.';
  if(!data.pilotReady)return;
+ for(const p of (data.partners||[]).filter(p=>p.status==='draft'&&!(data.pilots||[]).some(x=>x.partner_id===p.id)&&(data.services||[]).some(x=>x.partner_id===p.id))){
+  const row=document.createElement('p');row.textContent=p.display_name+' · Borrador sin perfil';
+  const enroll=document.createElement('button');enroll.type='button';enroll.className='outline';enroll.textContent='Registrar empresa BRavo';
+  enroll.addEventListener('click',async()=>{if(!confirm('¿Registrar el perfil revisado de '+p.display_name+'? No se publicará ni se invitará a nadie.'))return;enroll.disabled=true;try{const r=await adminJson('/api/admin/partners?editor=1',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'enroll_company',partnerId:p.id,confirmation:'CONFIRMO_EMPRESA_BRAVO'})});await refreshPartnerDrafts();status.textContent=r.notice}catch(e){status.textContent=e.message}finally{enroll.disabled=false}});
+  row.append(' ',enroll);root.append(row);
+ }
  for(const p of data.pilots||[]){
   const card=document.createElement('article');card.style.cssText='border:1px solid #dce5de;border-radius:14px;padding:16px;margin:12px 0';
   const title=document.createElement('h3');title.textContent=p.display_name;card.append(title);

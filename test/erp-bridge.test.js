@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { randomUUID,randomBytes } from 'node:crypto';
+import { randomUUID,randomBytes,generateKeyPairSync,sign } from 'node:crypto';
 import { QUOTE_PHONE_CONSENT } from '../lib/contactPhone.js';
 import { PGlite } from '@electric-sql/pglite';
 import { createBusinessHandler } from '../api/business.js';
 import { createRequestHandler } from '../api/requests.js';
-import { changePilotPublication } from '../lib/pilotMarketplace.js';
+import { changePilotPublication,enrollCompany } from '../lib/pilotMarketplace.js';
 import { digest } from '../lib/businessAdmin.js';
 import { CUSTOMER_CONSENT,PILOT_CONSENT } from '../lib/quotePolicy.js';
 import { priceQuote } from '../lib/commercialPricing.js';
 const origin='https://bravo.example.test';
-process.env.BRAVO_WEBAUTHN_ORIGIN=origin;process.env.BRAVO_WEBAUTHN_RP_ID='bravo.example.test';
+process.env.BRAVO_LEGACY_ERP_BRIDGE='enabled';process.env.BRAVO_WEBAUTHN_ORIGIN=origin;process.env.BRAVO_WEBAUTHN_RP_ID='bravo.example.test';
 const A='4d5f8b63-d49f-4a41-9e10-5a66ba211001',B='4d5f8b63-d49f-4a41-9e10-5a66ba211002',SA='a11c0001-2c77-4d3c-8c10-000000000001',SB='b05c0001-2c77-4d3c-8c10-000000000001';
 const headers={origin,'content-type':'application/json','x-vercel-forwarded-for':'192.0.2.97'};
 const migration=n=>readFileSync(new URL('../db/migrations/'+n,import.meta.url),'utf8');
@@ -23,6 +23,7 @@ test('ERP Bridge: workspace and tenant boundaries, explicit sharing, revocation 
   for(const n of ['003_bravo_partners.sql','004_bravo_admin_passkeys.sql','005_bravo_pilot_marketplace.sql','006_bravo_business_center.sql','007_bravo_customer_center.sql','008_bravo_commercial_engine.sql','009_bravo_project_center.sql','010_bravo_operations.sql','011_bravo_erp_bridge.sql','011_bravo_erp_bridge.sql'])await db.exec(migration(n));
   await db.exec(migration('012_bravo_contact_phones.sql'));
   await db.exec(migration('013_bravo_erp_quote_import.sql'));
+  await db.exec(migration('014_bravo_erp_persistent_connections.sql'));
   const sql=async(strings,...values)=>(await db.query(strings.reduce((a,s,i)=>a+s+(i<values.length?'$'+(i+1):''),''),values)).rows;
   const customerHandler=createRequestHandler(()=>sql),providerHandler=createBusinessHandler(()=>sql);
   const call=async(side,body,cookie='',extra={})=>{const r=res();await (side==='customer'?customerHandler:providerHandler)({method:'POST',query:side==='customer'?{customer:'1'}:{},headers:{...headers,cookie,...extra},body},r);return r};
@@ -48,7 +49,7 @@ test('ERP Bridge: workspace and tenant boundaries, explicit sharing, revocation 
   };
   const leadA=await request(SA,cA),leadB=await request(SB,cB),guest=await request(SA,cA,false),leadOther=await request(SA,cB);
   const send=(id=leadA,over={})=>({action:'quote-send',id,clientOperationId:randomUUID(),items:[line()],validityDays:15,terms:'Incluye instalación.',...over});
-  const ws=randomUUID(),ws2=randomUUID(),external=randomUUID(),order=randomUUID();
+  const ws=randomUUID(),ws2=randomUUID(),external=randomUUID(),order=randomUUID();process.env.BRAVO_PRIVATE_ERP_WORKSPACE_ID=ws;
   const bridgeView={action:'bridge-view'},issue=(workspaceId=ws)=>({action:'bridge-token',workspaceId,confirm:true});
   const pstatus={action:'bridge-status',id:leadA};
   const share=(enabled=true,id=leadA)=>({action:'bridge-share',id,enabled,confirm:true});
@@ -166,6 +167,64 @@ test('ERP Bridge: workspace and tenant boundaries, explicit sharing, revocation 
    assert.ok(ok(await customer({action:'project-view',id:leadA},cA.cookie)).projectCenter.delivery_confirmed_at);
    await changePilotPublication(sql,{partnerId:A,publish:false,actor:'test'});assert.equal((await machine(aToken,list())).code,401);
    assert.equal(ok(await machine(bToken,list())).projects.length,1);
+  });
+  await t.test('durable pairing consumes the code, persists across logout and denies cross-company, replay, invalid signature and revoked connection',async()=>{
+   await changePilotPublication(sql,{partnerId:A,publish:true,actor:'test'});
+   const keys=generateKeyPairSync('ed25519');process.env.BRAVO_ERP_SIGNING_PUBLIC_KEY=keys.publicKey.export({format:'pem',type:'spki'});
+   const actor=randomUUID(),makeEnvelope=(b,time=String(Date.now()))=>{const body={workspaceId:ws,erpActorId:actor,erpNonce:randomUUID(),...b};return {body,headers:{'content-type':'application/json','x-bravo-erp-time':time,'x-bravo-erp-signature':sign(null,Buffer.from('bravo-erp-v2\n'+time+'\n'+JSON.stringify(body)),keys.privateKey).toString('base64url')}}};
+   const invoke=async e=>{const r=res();await providerHandler({method:'POST',query:{bridge:'2'},...e},r);return r};
+   const signed=(b)=>invoke(makeEnvelope(b));
+   assert.deepEqual(ok(await signed({action:'bridge-connections'})).connections,[]);
+   delete process.env.BRAVO_LEGACY_ERP_BRIDGE;assert.equal((await machine(aToken,list())).code,401);
+   assert.equal((await signed({action:'bridge-pair',pairingCode:aToken,confirm:true,workspaceId:ws2})).code,401);
+   const tampered=makeEnvelope({action:'bridge-connections'});tampered.body.workspaceId=ws2;assert.equal((await invoke(tampered)).code,401);
+   assert.equal((await invoke(makeEnvelope({action:'bridge-connections'},String(Date.now()-120000)))).code,401);
+   const aPair=makeEnvelope({action:'bridge-pair',pairingCode:aToken,confirm:true});ok(await invoke(aPair));assert.equal((await invoke(aPair)).code,409);
+   assert.equal((await signed({action:'bridge-pair',pairingCode:aToken,confirm:true})).code,401);
+   assert.equal((await machine(aToken,list())).code,401);
+   const bPair=ok(await signed({action:'bridge-pair',pairingCode:bToken,confirm:true}));assert.equal(bPair.connections.length,2);
+   assert.equal((await sql`SELECT count(*)::int n FROM bravo_erp_connections WHERE paired_at IS NOT NULL AND token_hash IS NULL AND expires_at IS NULL`)[0].n,2);
+   assert.equal(ok(await provider(bridgeView,pB.cookie)).connection.connected,true);
+   assert.equal((await provider(issue(),pB.cookie)).code,409);
+   ok(await provider({action:'logout'},pB.cookie));assert.equal((await provider(bridgeView,pB.cookie)).code,401);
+   assert.equal(ok(await signed({action:'bridge-connections'})).connections.length,2);
+   assert.equal(ok(await signed({action:'bridge-list',partnerId:B})).projects.length,1);
+   assert.equal(ok(await signed({action:'bridge-list',partnerId:A})).projects[0].project_id,pAProject.id);
+   assert.equal((await signed({action:'bridge-list',partnerId:B,workspaceId:ws2})).code,400);
+   assert.equal((await signed({action:'bridge-quote-list',partnerId:randomUUID()})).code,400);
+   ok(await signed({action:'bridge-disconnect',partnerId:B,confirm:true}));
+   assert.equal((await signed({action:'bridge-list',partnerId:B})).code,401);
+   assert.equal(ok(await signed({action:'bridge-connections'})).connections.length,1);
+   ok(await provider({action:'bridge-disconnect',confirm:true},pA2.cookie));
+   assert.equal(ok(await signed({action:'bridge-connections'})).connections.length,0);
+   assert.equal((await sql`SELECT count(*)::int n FROM bravo_erp_pair_events`)[0].n,4);
+   // New providers can be enrolled only as reviewed drafts, and are never auto-published.
+   const ext=randomUUID(),service=randomUUID(),ext2=randomUUID(),service2=randomUUID();
+   for(const [pid,sid] of [[ext,service],[ext2,service2]]){
+    await sql`INSERT INTO bravo_partners(id,legal_name,display_name,status) VALUES(${pid}::uuid,'Empresa aislada','Empresa aislada','draft')`;
+    assert.equal(await enrollCompany(sql,{partnerId:pid}),null);
+    await sql`INSERT INTO bravo_partner_services(id,partner_id,title,category,description) VALUES(${sid}::uuid,${pid}::uuid,'Servicio externo','Construcción','Prueba aislada')`;
+    assert.ok(await enrollCompany(sql,{partnerId:pid}));
+    assert.equal((await sql`SELECT published_at FROM bravo_pilot_profiles WHERE partner_id=${pid}::uuid`)[0].published_at,null);
+    await changePilotPublication(sql,{partnerId:pid,publish:true,actor:'test'});
+   }
+   const pExt=await createProvider(ext),pExt2=await createProvider(ext2);
+   assert.equal((await provider(issue(ws),pExt.cookie)).code,409);
+   const extCode=ok(await provider(issue(ws2),pExt.cookie)).token;
+   assert.equal((await provider(issue(ws2),pExt2.cookie)).code,409);
+   assert.equal((await machine(extCode,list(ws2))).code,401);
+   const extPair=ok(await signed({action:'bridge-pair',pairingCode:extCode,workspaceId:ws2,confirm:true}));assert.equal(extPair.workspaceMode,'quote-only');
+   assert.deepEqual(extPair.connections.map(x=>x.partner_id),[ext]);
+   assert.equal((await signed({action:'bridge-list',workspaceId:ws2,partnerId:ext})).code,403);
+   assert.equal((await signed({action:'bridge-quote-list',workspaceId:ws,partnerId:ext})).code,400);
+   const extLead=await request(service,cB);
+   ok(await provider({action:'bridge-request-share',id:extLead,enabled:true,confirm:true},pExt.cookie));
+   assert.deepEqual(ok(await signed({action:'bridge-quote-list',workspaceId:ws2,partnerId:ext})).requests.map(x=>x.request_id),[extLead]);
+   const extQuote=randomUUID();
+   ok(await signed({action:'bridge-quote-import',workspaceId:ws2,partnerId:ext,requestId:extLead,externalQuoteId:extQuote,sourceVersion:1,sourceFolio:'EXT-1',giro:'Carpintería',confirm:true,items:[{description:'Mueble externo',unit:'proyecto',quantity:'1',unitPrice:'1500.00'}],totalCents:150000,terms:'',validityDays:15}));
+   assert.equal(ok(await provider({action:'bridge-draft-view',id:extLead},pExt.cookie)).draft.total_cents,150000);
+   assert.equal((await provider({action:'bridge-draft-view',id:extLead},pA2.cookie)).code,404);
+
   });
  }finally{await db.close()}
 });
