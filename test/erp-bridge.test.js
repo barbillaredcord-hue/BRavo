@@ -22,6 +22,7 @@ test('ERP Bridge: workspace and tenant boundaries, explicit sharing, revocation 
  try{
   for(const n of ['003_bravo_partners.sql','004_bravo_admin_passkeys.sql','005_bravo_pilot_marketplace.sql','006_bravo_business_center.sql','007_bravo_customer_center.sql','008_bravo_commercial_engine.sql','009_bravo_project_center.sql','010_bravo_operations.sql','011_bravo_erp_bridge.sql','011_bravo_erp_bridge.sql'])await db.exec(migration(n));
   await db.exec(migration('012_bravo_contact_phones.sql'));
+  await db.exec(migration('013_bravo_erp_quote_import.sql'));
   const sql=async(strings,...values)=>(await db.query(strings.reduce((a,s,i)=>a+s+(i<values.length?'$'+(i+1):''),''),values)).rows;
   const customerHandler=createRequestHandler(()=>sql),providerHandler=createBusinessHandler(()=>sql);
   const call=async(side,body,cookie='',extra={})=>{const r=res();await (side==='customer'?customerHandler:providerHandler)({method:'POST',query:side==='customer'?{customer:'1'}:{},headers:{...headers,cookie,...extra},body},r);return r};
@@ -107,6 +108,49 @@ test('ERP Bridge: workspace and tenant boundaries, explicit sharing, revocation 
    assert.equal(ok(await customer(pstatus,cA.cookie)).management,null);
    assert.equal(ok(await customer({action:'project-view',id:leadA},cA.cookie)).projectCenter.stage,'accepted');
    const result=await sql`SELECT event,count(*)::int n FROM bravo_erp_events WHERE project_id=${pAProject.id}::uuid GROUP BY event`;assert.equal(result.find(x=>x.event==='progress_synced').n,1);assert.equal(result.find(x=>x.event==='quote_linked').n,1);
+  });
+  await t.test('shared request import is private, provider/giro scoped, exact total, immutable after send and linked to original ERP quote',async()=>{
+   const draftShare=(id=leadOther,enabled=true)=>({action:'bridge-request-share',id,enabled,confirm:true});
+   const getDraft={action:'bridge-draft-view',id:leadOther},draftList={action:'bridge-quote-list',workspaceId:ws};
+   assert.deepEqual(ok(await machine(aToken,draftList)).requests,[]);
+   assert.equal((await customer(draftShare(),cB.cookie)).code,403);
+   assert.equal((await provider(draftShare(),pB.cookie)).code,409);
+   assert.equal((await provider(draftShare(guest),pA.cookie)).code,409);
+   const importedId=randomUUID();
+   const imp={action:'bridge-quote-import',workspaceId:ws,partnerId:A,requestId:leadOther,externalQuoteId:importedId,sourceVersion:1,sourceFolio:'ERP-123',giro:'Vidriería',confirm:true,items:[{description:'Cancel a medida',unit:'proyecto',quantity:'1',unitPrice:'3500.00'}],totalCents:350000,terms:'Incluye instalación',validityDays:15};
+   assert.equal((await machine(aToken,imp)).code,409);
+   ok(await provider(draftShare(),pA.cookie));
+   const listA=ok(await machine(aToken,draftList));assert.deepEqual(listA.requests.map(x=>x.request_id),[leadOther]);
+   assert.equal(ok(await machine(bToken,draftList)).requests.length,0);
+   assert.equal((await machine(bToken,imp)).code,409);
+   assert.equal((await machine(aToken,{...imp,giro:'Carpintería'})).code,400);
+   assert.equal((await machine(aToken,{...imp,totalCents:1})).code,400);
+   assert.equal((await machine(aToken,{...imp,externalQuoteId:external})).code,409);
+   ok(await machine(aToken,imp));
+   const before=ok(await provider(getDraft,pA.cookie)).draft;assert.equal(before.total_cents,350000);
+   assert.equal((await customer(getDraft,cB.cookie)).code,403);
+   assert.equal(ok(await customer({action:'commercial-view',id:leadOther},cB.cookie)).commercial.quotes.length,0);
+   assert.equal((await machine(aToken,{...imp,externalQuoteId:randomUUID()})).code,409);
+   ok(await provider(draftShare(leadOther,false),pA.cookie));
+   assert.equal((await machine(aToken,imp)).code,409);
+   ok(await provider(draftShare(),pA.cookie));
+   ok(await machine(aToken,{...imp,sourceVersion:2}));
+   assert.equal((await machine(aToken,imp)).code,409);
+   const latest=ok(await provider(getDraft,pA.cookie)).draft;
+   const sendDraft={action:'bridge-draft-send',id:leadOther,externalQuoteId:importedId,sourceVersion:latest.source_version,importedAt:new Date(latest.imported_at).toISOString(),confirm:true};
+   assert.equal((await provider({...sendDraft,sourceVersion:1},pA.cookie)).code,409);
+   assert.equal((await provider(sendDraft,pB.cookie)).code,409);
+   ok(await provider(sendDraft,pA.cookie));ok(await provider(sendDraft,pA.cookie));
+   const result=ok(await customer({action:'commercial-view',id:leadOther},cB.cookie)).commercial;
+   assert.equal(result.quotes.length,1);assert.equal(result.quotes[0].total_cents,350000);assert.equal(result.quotes[0].terms,'Incluye instalación');
+   assert.equal((await machine(aToken,{...imp,sourceVersion:3})).code,409);
+   const project=ok(await customer({action:'quote-accept',id:leadOther,quoteId:result.quotes[0].id,confirm:true},cB.cookie)).commercial.project;
+   ok(await provider(share(true,leadOther),pA.cookie));
+   const linked=ok(await machine(aToken,list())).projects.find(p=>p.project_id===project.id);
+   assert.equal(linked.imported_quote_id,importedId);
+   assert.equal((await machine(aToken,associate(project.id,randomUUID(),350000))).code,404);
+   ok(await machine(aToken,associate(project.id,importedId,350000)));
+   ok(await provider(share(false,leadOther),pA.cookie));
   });
   await t.test('unshare, rotation, revoke and expiry immediately restrict access, no alteration to delivery status',async()=>{
    ok(await provider(share(false),pA.cookie));assert.equal(ok(await machine(aToken,list())).projects.length,0);assert.equal(ok(await customer(pstatus,cA.cookie)).link,null);assert.equal((await machine(aToken,publish())).code,404);

@@ -1,4 +1,4 @@
-import { bridgeProjectWidget } from './erpBridge.js';
+import { bridgeProjectWidget, bridgeDraftWidget } from './erpBridge.js';
 import { projectWidget } from './projectCenter.js';
 import { priceQuote } from '../lib/commercialPricing.js';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
@@ -83,7 +83,7 @@ export function commercialWidget({id,api,side,initiallyOpen=false}){
   if(model.project)body.append(projectCard(model.project),projectWidget({id,api,side}),bridgeProjectWidget({id,api,side}));
   if(!model.quotes.length)body.append(el('p','Todavía no hay presupuestos para esta solicitud.','note'));
   for(const q of model.quotes)body.append(renderQuote(q));
-  if(provider&&model.open&&!model.project&&!model.quotes.some(q=>['sent','expired','accepted'].includes(q.status))&&model.quotes.length<30)body.append(quoteForm());
+  if(provider&&model.open&&!model.project&&!model.quotes.some(q=>['sent','expired','accepted'].includes(q.status))&&model.quotes.length<30)body.append(bridgeDraftWidget({id,api,onSent:load}),quoteForm());
   if(model.timeline.length){
    const timeline=el('section',null,'ce-section');timeline.append(el('h3','Historial comercial'));for(const event of model.timeline){const e=el('div',null,'ce-event');e.append(el('strong',events[event.event]||event.event),el('p','Presupuesto '+event.version+(event.stage?' · '+labels[event.stage]:'')+' · '+date(event.created_at),'note'));if(event.note)e.append(el('p',event.note));timeline.append(e)}body.append(timeline)
   }

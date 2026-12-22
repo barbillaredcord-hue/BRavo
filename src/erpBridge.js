@@ -26,7 +26,7 @@ export function bridgeConnectionWidget({api}){
   form.addEventListener('submit',async e=>{e.preventDefault();if(pending||!form.reportValidity())return;if(!confirm('¿Vincular este proveedor al workspace indicado y emitir un código temporal? El vínculo de workspace quedará fijo.'))return;submit.disabled=true;await run('bridge-token',{workspaceId:workspace.value.trim(),confirm:true});submit.disabled=false});
   body.append(form);
   if(model?.token_active)body.append(button('Revocar código',()=>{if(confirm('¿Revocar el código actual de integración?'))run('bridge-revoke',{confirm:true})}));
-  body.append(el('p','El código no se guarda en el navegador y solo autoriza los proyectos que compartas expresamente. No transfieras el código a terceros.','note'));
+  body.append(el('p','El código no se guarda en el navegador y solo autoriza las solicitudes y proyectos que compartas expresamente. No transfieras el código a terceros.','note'));
  }
  return root;
 }
@@ -53,6 +53,33 @@ export function bridgeProjectWidget({id,api,side}){
    body.append(button('Actualizar avance ERP',()=>run()));feedback.textContent=r.notice||'';
   }catch(e){if(root.isConnected&&provider)feedback.textContent=e.message||'No se pudo consultar la integración';else root.hidden=true}
   finally{pending=false}
+ }
+ queueMicrotask(()=>{if(root.isConnected)run()});return root;
+}
+
+export function bridgeDraftWidget({id,api,onSent}){
+ const root=el('section',null,'eb-project'),body=el('div'),feedback=el('p',null,'note');
+ root.append(el('h4','Cotización desde BRTuNegocio'),feedback,body);feedback.setAttribute('role','status');let pending=false;
+ async function run(action='bridge-draft-view',payload={}){
+  if(pending)return;pending=true;feedback.textContent='Consultando…';
+  try{
+   const r=await api({action,id,...payload});if(!root.isConnected)return;body.replaceChildren();feedback.textContent=r.notice||'';
+   if(!r.connected){body.append(el('p','Primero vincula este proveedor con BRTuNegocio.','note'));return}
+   const d=r.draft;
+   if(d?.sent_quote_id){body.append(el('p','Presupuesto importado y enviado. Folio ERP: '+d.source_folio));if(action==='bridge-draft-send')onSent();return}
+   if(r.canImport||d?.shared){
+    const enabled=!d?.shared;
+    body.append(button(enabled?'Compartir solicitud con BRTuNegocio':'Retirar solicitud del ERP',()=>{if(confirm(enabled?'¿Compartir esta solicitud para elaborar el presupuesto en el ERP vinculado? No se comparten datos de contacto.':'¿Retirar el acceso a esta solicitud?'))run('bridge-request-share',{enabled,confirm:true})},enabled?'primary':'ghost'));
+   }
+   if(d?.shared&&d.items){
+    const money=n=>new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(Number(n)/100);
+    body.append(el('p','Borrador privado · '+d.source_folio+' · versión '+d.source_version));
+    for(const i of d.items)body.append(el('p',i.description+' · '+Number(i.quantity_milli)/1000+' '+i.unit+' · '+money(i.amount_cents)));
+    body.append(el('strong','Total: '+money(d.total_cents)),el('p','Vigencia: '+d.validity_days+' días'),el('p',d.terms||'Sin condiciones adicionales'));
+    if(r.canImport)body.append(button('Enviar presupuesto importado',()=>{if(confirm('¿Enviar este presupuesto por '+money(d.total_cents)+' al cliente? Confirma que el importe incluye impuestos y cargos aplicables.'))run('bridge-draft-send',{externalQuoteId:d.external_quote_id,sourceVersion:d.source_version,importedAt:new Date(d.imported_at).toISOString(),confirm:true})},'primary'));
+   }else if(d?.shared)body.append(el('p','En BRTuNegocio, entra a Integraciones y selecciona una cotización de esta empresa.','note'));
+   body.append(button('Actualizar borrador ERP',()=>run()));
+  }catch(e){if(root.isConnected)feedback.textContent=e.message||'No se pudo consultar la integración'}finally{pending=false}
  }
  queueMicrotask(()=>{if(root.isConnected)run()});return root;
 }
