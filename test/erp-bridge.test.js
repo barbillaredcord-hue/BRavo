@@ -191,6 +191,32 @@ test('ERP Bridge: workspace and tenant boundaries, explicit sharing, revocation 
    assert.equal(ok(await signed({action:'bridge-list',partnerId:B})).projects.length,1);
    assert.equal(ok(await signed({action:'bridge-list',partnerId:A})).projects[0].project_id,pAProject.id);
    assert.equal((await signed({action:'bridge-list',partnerId:B,workspaceId:ws2})).code,400);
+
+   // PLB: create imported offers under permanent pairing, then test acceptance and historical recovery.
+   const importedProject=async(historical=false)=>{
+    const id=await request(SA,cA),externalQuoteId=randomUUID();
+    ok(await provider({action:'bridge-request-share',id,enabled:true,confirm:true},pA.cookie));
+    ok(await signed({action:'bridge-quote-import',partnerId:A,requestId:id,externalQuoteId,sourceVersion:1,sourceFolio:'PLB-TEST',giro:'Vidriería',confirm:true,items:[line()],totalCents:199999,terms:'',validityDays:15}));
+    const draft=ok(await provider({action:'bridge-draft-view',id},pA.cookie)).draft;
+    ok(await provider({action:'bridge-draft-send',id,externalQuoteId,sourceVersion:1,importedAt:new Date(draft.imported_at).toISOString(),confirm:true},pA.cookie));
+    const quote=ok(await customer({action:'commercial-view',id},cA.cookie)).commercial.quotes[0];
+    const project=ok(await customer({action:'quote-accept',id,quoteId:quote.id,confirm:true},cA.cookie)).commercial.project;
+    if(historical){await sql`DELETE FROM bravo_erp_events WHERE project_id=${project.id}::uuid`;await sql`DELETE FROM bravo_erp_project_links WHERE project_id=${project.id}::uuid`;}
+    return {id,project,externalQuoteId};
+   };
+   const fresh=await importedProject();
+   assert.equal((await sql`SELECT external_quote_id FROM bravo_erp_project_links WHERE project_id=${fresh.project.id}::uuid`)[0].external_quote_id,fresh.externalQuoteId);
+   const old=await importedProject(true);
+   assert.equal((await sql`SELECT count(*)::int n FROM bravo_erp_project_links WHERE project_id=${old.project.id}::uuid`)[0].n,0);
+   for(let i=0;i<2;i++){
+    const projects=ok(await signed({action:'bridge-list',partnerId:A})).projects;
+    assert.equal(projects.find(p=>p.project_id===old.project.id).external_quote_id,old.externalQuoteId);
+   }
+   assert.equal((await sql`SELECT count(*)::int n FROM bravo_erp_events WHERE project_id=${old.project.id}::uuid AND event='quote_linked'`)[0].n,1);
+   assert.equal(ok(await signed({action:'bridge-list',partnerId:B})).projects.some(p=>p.project_id===old.project.id),false);
+   ok(await provider(share(false,old.id),pA.cookie));
+   assert.equal(ok(await signed({action:'bridge-list',partnerId:A})).projects.some(p=>p.project_id===old.project.id),false);
+
    assert.equal((await signed({action:'bridge-quote-list',partnerId:randomUUID()})).code,400);
    ok(await signed({action:'bridge-disconnect',partnerId:B,confirm:true}));
    assert.equal((await signed({action:'bridge-list',partnerId:B})).code,401);
