@@ -1,10 +1,11 @@
 import { PILOT_CONSENT, CUSTOMER_CONSENT, uuidPattern } from '../lib/quotePolicy.js';
+import { normalizePhone, QUOTE_PHONE_CONSENT } from '../lib/contactPhone.js';
 const byId=id=>document.getElementById(id);
 const root=byId('catalog'),status=byId('status'),panel=byId('quotePanel'),form=byId('quoteForm');
 const el=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text??'';if(cls)n.className=cls;return n};
 const params=new URLSearchParams(location.search);
 let selected=null,attempt=null,sending=false,accountAvailable=false;
-const guestConsent='Autorizo a BRavo a registrar y compartir mi correo y los detalles de esta solicitud exclusivamente con el proveedor seleccionado para responder y dar seguimiento a esta cotización.';
+const guestConsent='Autorizo a BRavo a registrar y compartir mi correo, teléfono y los detalles de esta solicitud exclusivamente con el proveedor seleccionado para responder y dar seguimiento a esta cotización.';
 const accountConsent=guestConsent+' También autorizo vincular la solicitud a mi cuenta y registrar los mensajes de la conversación privada con el proveedor.';
 function updateConsent(){byId('consentText').textContent=byId('quoteAccount').checked?accountConsent:guestConsent;byId('quoteConsent').checked=false}
 byId('quoteAccount').addEventListener('change',updateConsent);
@@ -21,7 +22,8 @@ byId('quoteClose').addEventListener('click',()=>{if(sending)return;panel.hidden=
 form.addEventListener('submit',async event=>{
  event.preventDefault();if(!selected||sending||!form.reportValidity())return;
  const accountQuote=accountAvailable&&byId('quoteAccount').checked;
- const body={accountQuote,serviceId:selected.service.id,contactEmail:byId('quoteEmail').value.trim(),goal:byId('quoteGoal').value.trim(),details:byId('quoteDetails').value.trim(),consent:byId('quoteConsent').checked,consentVersion:accountQuote?CUSTOMER_CONSENT:PILOT_CONSENT,website_check:byId('websiteCheck').value};
+ const phone=normalizePhone(byId('quotePhone').value);if(!phone){byId('quoteStatus').textContent='Ingresa un teléfono válido de 10 dígitos (México) o con código de país.';byId('quotePhone').focus();return}
+ const body={contactPhone:phone,phoneConsentVersion:QUOTE_PHONE_CONSENT,accountQuote,serviceId:selected.service.id,contactEmail:byId('quoteEmail').value.trim(),goal:byId('quoteGoal').value.trim(),details:byId('quoteDetails').value.trim(),consent:byId('quoteConsent').checked,consentVersion:accountQuote?CUSTOMER_CONSENT:PILOT_CONSENT,website_check:byId('websiteCheck').value};
  const signature=JSON.stringify(body);
  if(!attempt||attempt.signature!==signature)attempt={signature,id:crypto.randomUUID()};
  body.clientRequestId=attempt.id;

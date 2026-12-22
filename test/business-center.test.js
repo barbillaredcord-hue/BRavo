@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomBytes,randomUUID,generateKeyPairSync,createHash,sign } from 'node:crypto';
 import { encodeCBOR } from '@levischuck/tiny-cbor';
+import { QUOTE_PHONE_CONSENT } from '../lib/contactPhone.js';
 import { PGlite } from '@electric-sql/pglite';
 import { createBusinessHandler } from '../api/business.js';
 import { createRequestHandler } from '../api/requests.js';
@@ -46,6 +47,7 @@ test('Business Center: real PostgreSQL and signed WebAuthn, independent provider
  const db=new PGlite();
  try{
   for(const name of ['003_bravo_partners.sql','004_bravo_admin_passkeys.sql','005_bravo_pilot_marketplace.sql','006_bravo_business_center.sql','006_bravo_business_center.sql','007_bravo_customer_center.sql'])await db.exec(migration(name));
+  await db.exec(migration('012_bravo_contact_phones.sql'));
   const sql=async(strings,...values)=>(await db.query(strings.reduce((a,s,i)=>a+s+(i<values.length?'$'+(i+1):''),''),values)).rows;
   const portal=createBusinessHandler(()=>sql),quote=createRequestHandler(()=>sql);
   const call=async(body,cookie='',extra={},method='POST')=>{const r=res();await portal({method,headers:{...headers,cookie,...extra},body},r);return r};
@@ -54,7 +56,7 @@ test('Business Center: real PostgreSQL and signed WebAuthn, independent provider
   await changePilotPublication(sql,{partnerId:ALUXOR,publish:true,actor:'test'});
   await changePilotPublication(sql,{partnerId:BOSQUE,publish:true,actor:'test'});
   let inviteA,inviteB,a=authenticator(),b=authenticator(),cookieA,cookieB,leadA,leadB,legacy,memberA;
-  const makeQuote=async(service,consentVersion,email)=>{const r=res();await quote({method:'POST',headers,body:{serviceId:service,clientRequestId:randomUUID(),contactEmail:email,goal:'Cotizar proyecto',details:'Datos sintéticos de prueba',consent:true,consentVersion}},r);assert.equal(r.code,201,JSON.stringify(r.body));return r.body.requestId};
+  const makeQuote=async(service,consentVersion,email)=>{const r=res();await quote({method:'POST',headers,body:{serviceId:service,clientRequestId:randomUUID(),contactPhone:'8112345678',phoneConsentVersion:QUOTE_PHONE_CONSENT,contactEmail:email,goal:'Cotizar proyecto',details:'Datos sintéticos de prueba',consent:true,consentVersion}},r);assert.equal(r.code,201,JSON.stringify(r.body));return r.body.requestId};
   const register=async(inv,auth)=>{
    const opts=await call({action:'enroll-options',token:inv.token});assert.equal(opts.code,200,JSON.stringify(opts.body));
    const response=auth.register(opts.body.options);

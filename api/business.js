@@ -7,6 +7,7 @@ import { clean,error,validUUID } from '../lib/businessAdmin.js';
 import { commercial,commercialActions } from '../lib/commercialEngine.js';
 import { conversation } from '../lib/customerMessages.js';
 import { requireCustomerSchema } from '../lib/customerAuth.js';
+import { QUOTE_PHONE_CONSENT } from '../lib/contactPhone.js';
 import { PILOT_CONSENT,CUSTOMER_CONSENT } from '../lib/quotePolicy.js';
 async function identity(sql,hash){
  const rows=await sql`SELECT m.id,m.partner_id,m.label,p.display_name,p.description FROM bravo_business_sessions s
@@ -21,7 +22,7 @@ async function dashboard(sql,hash){
  JOIN bravo_business_members m ON m.id=s.member_id JOIN bravo_partners p ON p.id=m.partner_id JOIN bravo_pilot_profiles pp ON pp.partner_id=p.id
  WHERE s.token_hash=${hash} AND s.revoked_at IS NULL AND s.expires_at>now() AND m.revoked_at IS NULL AND p.status='approved' AND pp.published_at IS NOT NULL
  ), leads AS (
- SELECT r.id,r.created_at,r.need,r.goal,r.details,r.contact,r.status,(r.customer_id IS NOT NULL AND r.consent_version=${CUSTOMER_CONSENT}) AS has_chat FROM bravo_requests r JOIN auth a ON a.partner_id=r.partner_id
+ SELECT r.id,r.created_at,r.need,r.goal,r.details,r.contact,CASE WHEN r.phone_consent_version=${QUOTE_PHONE_CONSENT} AND r.phone_consented_at IS NOT NULL THEN r.contact_phone END AS contact_phone,r.status,(r.customer_id IS NOT NULL AND r.consent_version=${CUSTOMER_CONSENT}) AS has_chat FROM bravo_requests r JOIN auth a ON a.partner_id=r.partner_id
  WHERE r.consent_version IN (${PILOT_CONSENT},${CUSTOMER_CONSENT}) AND r.consented_at IS NOT NULL
  ), services AS (
  SELECT s.id,s.title,s.description,s.category,s.active,s.provider_enabled FROM bravo_partner_services s JOIN auth a ON a.partner_id=s.partner_id ORDER BY s.created_at,s.id LIMIT 100

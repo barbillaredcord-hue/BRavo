@@ -53,7 +53,7 @@ function renderLeads(){
  const items=model?.requests?.filter(r=>!$('filter').value||r.status===$('filter').value)||[];const root=$('leads');root.replaceChildren();
  if(!items.length){root.append(el('div','No hay solicitudes en esta vista. Las nuevas cotizaciones autorizadas aparecerán aquí.','empty'));return}
  for(const r of items){
-  const card=el('article',null,'lead'),top=el('div',null,'lead-top');top.append(el('h3',r.need),el('small',new Date(r.created_at).toLocaleString('es-MX')));card.append(top,el('p',r.goal),el('p',r.details||''),el('p','Contacto: '+r.contact),el('small','Folio: '+r.id));
+  const card=el('article',null,'lead'),top=el('div',null,'lead-top');top.append(el('h3',r.need),el('small',new Date(r.created_at).toLocaleString('es-MX')));card.append(top,el('p',r.goal),el('p',r.details||''),el('p','Correo: '+r.contact),el('p','Teléfono: '+(r.contact_phone||'No registrado')),el('small','Folio: '+r.id));
   const actions=el('div',null,'actions'),select=el('select');select.setAttribute('aria-label','Estado de cotización');for(const s of ['Nueva','En proceso','Cerrada'])select.add(new Option(s,s));select.value=r.status;
   const b=el('button','Guardar estado','ghost');b.addEventListener('click',()=>run(b,async()=>{const d=await api({action:'lead-update',id:r.id,status:select.value});await load();status('message',d.notice)},'message'));actions.append(select,b);card.append(actions);if(r.has_chat)card.append(commercialWidget({id:r.id,api,side:'provider'}),threadWidget({id:r.id,api,ownSide:'provider'}));root.append(card)
  }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomUUID,randomBytes } from 'node:crypto';
+import { QUOTE_PHONE_CONSENT } from '../lib/contactPhone.js';
 import { PGlite } from '@electric-sql/pglite';
 import { createBusinessHandler } from '../api/business.js';
 import { createRequestHandler } from '../api/requests.js';
@@ -20,6 +21,7 @@ test('ERP Bridge: workspace and tenant boundaries, explicit sharing, revocation 
  const db=new PGlite();
  try{
   for(const n of ['003_bravo_partners.sql','004_bravo_admin_passkeys.sql','005_bravo_pilot_marketplace.sql','006_bravo_business_center.sql','007_bravo_customer_center.sql','008_bravo_commercial_engine.sql','009_bravo_project_center.sql','010_bravo_operations.sql','011_bravo_erp_bridge.sql','011_bravo_erp_bridge.sql'])await db.exec(migration(n));
+  await db.exec(migration('012_bravo_contact_phones.sql'));
   const sql=async(strings,...values)=>(await db.query(strings.reduce((a,s,i)=>a+s+(i<values.length?'$'+(i+1):''),''),values)).rows;
   const customerHandler=createRequestHandler(()=>sql),providerHandler=createBusinessHandler(()=>sql);
   const call=async(side,body,cookie='',extra={})=>{const r=res();await (side==='customer'?customerHandler:providerHandler)({method:'POST',query:side==='customer'?{customer:'1'}:{},headers:{...headers,cookie,...extra},body},r);return r};
@@ -41,7 +43,7 @@ test('ERP Bridge: workspace and tenant boundaries, explicit sharing, revocation 
   await changePilotPublication(sql,{partnerId:A,publish:true,actor:'test'});await changePilotPublication(sql,{partnerId:B,publish:true,actor:'test'});
   const cA=await createCustomer(),cB=await createCustomer(),pA=await createProvider(A),pB=await createProvider(B),pA2=await createProvider(A);
   const request=async(service,c,account=true)=>{
-   const r=res();await customerHandler({method:'POST',headers:{...headers,cookie:c.cookie},body:{serviceId:service,contactEmail:randomUUID()+'@example.test',goal:'Cotizar proyecto de prueba',details:'Prueba aislada',clientRequestId:randomUUID(),consent:true,consentVersion:account?CUSTOMER_CONSENT:PILOT_CONSENT,accountQuote:account}},r);assert.equal(r.code,201,JSON.stringify(r.body));return r.body.requestId;
+   const r=res();await customerHandler({method:'POST',headers:{...headers,cookie:c.cookie},body:{serviceId:service,contactPhone:'8112345678',phoneConsentVersion:QUOTE_PHONE_CONSENT,contactEmail:randomUUID()+'@example.test',goal:'Cotizar proyecto de prueba',details:'Prueba aislada',clientRequestId:randomUUID(),consent:true,consentVersion:account?CUSTOMER_CONSENT:PILOT_CONSENT,accountQuote:account}},r);assert.equal(r.code,201,JSON.stringify(r.body));return r.body.requestId;
   };
   const leadA=await request(SA,cA),leadB=await request(SB,cB),guest=await request(SA,cA,false),leadOther=await request(SA,cB);
   const send=(id=leadA,over={})=>({action:'quote-send',id,clientOperationId:randomUUID(),items:[line()],validityDays:15,terms:'Incluye instalación.',...over});
@@ -86,7 +88,7 @@ test('ERP Bridge: workspace and tenant boundaries, explicit sharing, revocation 
    const a=ok(await machine(aToken,list())),b=ok(await machine(bToken,list()));
    assert.equal(a.projects.length,1);assert.equal(a.projects[0].project_id,pAProject.id);assert.equal(b.projects[0].project_id,pBProject.id);
    assert.equal(a.projects[0].total_cents,199999);assert.ok(a.projects[0].items.length);
-   for(const k of ['contact','customer_id','goal','details','terms','messages','evidence'])assert.equal(Object.hasOwn(a.projects[0],k),false);
+   for(const k of ['contact','contact_phone','phone_consent_version','phone_consented_at','customer_id','goal','details','terms','messages','evidence'])assert.equal(Object.hasOwn(a.projects[0],k),false);
    assert.equal((await customer(pstatus,cB.cookie)).code,404);assert.equal(ok(await customer(pstatus,cA.cookie)).management,null);
   });
   const associate=(id=pAProject?.id,ext=external,total=199999)=>({action:'bridge-associate',workspaceId:ws,projectId:id,externalQuoteId:ext,totalCents:total});

@@ -1,6 +1,7 @@
 import { neon } from '@neondatabase/serverless';
 import { createHmac, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
+import { normalizePhone, QUOTE_PHONE_CONSENT } from '../lib/contactPhone.js';
 import { pilotSchemaReady } from '../lib/pilotMarketplace.js';
 import { PILOT_CONSENT, LEGACY_PILOT_CONSENT, CUSTOMER_CONSENT, uuidPattern } from '../lib/quotePolicy.js';
 import { handleCustomerApi } from '../lib/customerApi.js';
@@ -22,6 +23,9 @@ export function createRequestHandler(connect=()=>neon(process.env.DATABASE_URL))
  const goal=clean(b.goal,200),details=clean(b.details??'',1200);
  if(!serviceId||!nonce||!uuidPattern.test(serviceId)||!uuidPattern.test(nonce)||!contact||!/^\S+@\S+\.\S+$/.test(contact)||!goal||goal.length<5||details===null)
   return fail(res,400,'Completa un correo válido y describe lo que necesitas');
+ const phone=normalizePhone(b.contactPhone);
+ if(!phone)return fail(res,400,'Ingresa un teléfono válido de 10 dígitos (México) o con código de país');
+ if(b.phoneConsentVersion!==QUOTE_PHONE_CONSENT)return fail(res,400,'Autoriza compartir tu teléfono para esta cotización. Actualiza la página si es necesario.');
  const account=b.accountQuote===true;
  if(b.consent!==true||(account?b.consentVersion!==CUSTOMER_CONSENT:![PILOT_CONSENT,LEGACY_PILOT_CONSENT].includes(b.consentVersion)))return fail(res,400,'Autoriza el uso de datos para esta cotización');
  try{
@@ -51,7 +55,7 @@ export function createRequestHandler(connect=()=>neon(process.env.DATABASE_URL))
   ), existing AS (
    SELECT r.id FROM bravo_requests r JOIN eligible e ON e.service_id=r.service_id
    WHERE r.client_request_id=${nonce}::uuid AND r.contact=${contact}
-    AND r.goal=${goal} AND r.details=${details} AND r.consent_version=${b.consentVersion} AND r.customer_id IS NOT DISTINCT FROM (SELECT id FROM customer_auth)
+    AND r.contact_phone=${phone} AND r.phone_consent_version=${QUOTE_PHONE_CONSENT} AND r.phone_consented_at IS NOT NULL AND r.goal=${goal} AND r.details=${details} AND r.consent_version=${b.consentVersion} AND r.customer_id IS NOT DISTINCT FROM (SELECT id FROM customer_auth)
   ), ip_budget AS (
    INSERT INTO bravo_quote_limits(scope_key,bucket_start,used)
    SELECT ${ipKey},date_trunc('hour',now()),1 FROM eligible WHERE NOT EXISTS(SELECT 1 FROM bravo_requests WHERE client_request_id=${nonce}::uuid)
@@ -68,8 +72,8 @@ export function createRequestHandler(connect=()=>neon(process.env.DATABASE_URL))
    ON CONFLICT(scope_key,bucket_start) DO UPDATE SET used=bravo_quote_limits.used+1
     WHERE bravo_quote_limits.used<30 RETURNING used
   ), created AS (
-   INSERT INTO bravo_requests(id,business,category,need,goal,details,contact,status,partner_id,service_id,client_request_id,consent_version,consented_at,customer_id)
-   SELECT ${id},e.business,e.category,e.title,${goal},${details},${contact},'Nueva',e.partner_id,e.service_id,${nonce}::uuid,${b.consentVersion},now(),(SELECT id FROM customer_auth)
+   INSERT INTO bravo_requests(id,business,category,need,goal,details,contact,status,partner_id,service_id,client_request_id,consent_version,consented_at,customer_id,contact_phone,phone_consent_version,phone_consented_at)
+   SELECT ${id},e.business,e.category,e.title,${goal},${details},${contact},'Nueva',e.partner_id,e.service_id,${nonce}::uuid,${b.consentVersion},now(),(SELECT id FROM customer_auth),${phone},${QUOTE_PHONE_CONSENT},now()
    FROM eligible e CROSS JOIN global_budget
    ON CONFLICT(client_request_id) DO NOTHING RETURNING id
   ) SELECT COALESCE((SELECT id FROM created),(SELECT id FROM existing)) AS id,

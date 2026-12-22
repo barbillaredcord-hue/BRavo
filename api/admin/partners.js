@@ -2,6 +2,7 @@ import { neon } from '@neondatabase/serverless';
 import { authorizeAdmin } from '../../lib/adminAuth.js';
 import { businessReady, listBusinessAccess, manageBusinessAccess } from '../../lib/businessAdmin.js';
 import { pilotSchemaReady,listPilotAdmin,changePilotPublication } from '../../lib/pilotMarketplace.js';
+import { PARTNER_PHONE_CONSENT } from '../../lib/contactPhone.js';
 const sql=neon(process.env.DATABASE_URL);
 const json=(res,status,body)=>res.status(status).json(body);
 const clean=(v,n)=>typeof v==='string'?v.trim().slice(0,n):'';
@@ -62,7 +63,7 @@ export default async function handler(req,res){
   const table=await sql`SELECT to_regclass('public.bravo_partner_applications') AS table_name`;
   if(!table[0]?.table_name)return req.method==='GET'?json(res,200,{ok:true,applications:[],notice:'Todavía no hay solicitudes.'}):json(res,409,{ok:false,error:'No existe la bandeja de proveedores'});
   if(req.method==='GET'){
-   const applications=await sql`SELECT id,business_name,contact_email,service_description,website_url,status,created_at FROM bravo_partner_applications ORDER BY created_at DESC LIMIT 200`;
+   const applications=await sql`SELECT id,business_name,contact_email,CASE WHEN phone_consent_version=${PARTNER_PHONE_CONSENT} AND phone_consented_at IS NOT NULL THEN contact_phone END AS contact_phone,service_description,website_url,status,created_at FROM bravo_partner_applications ORDER BY created_at DESC LIMIT 200`;
    return json(res,200,{ok:true,applications});
   }
   if(req.headers.origin!==process.env.BRAVO_WEBAUTHN_ORIGIN)return json(res,403,{ok:false,error:'Origen no autorizado'});

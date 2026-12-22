@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomBytes,randomUUID,generateKeyPairSync,createHash,sign } from 'node:crypto';
 import { encodeCBOR } from '@levischuck/tiny-cbor';
+import { QUOTE_PHONE_CONSENT } from '../lib/contactPhone.js';
 import { PGlite } from '@electric-sql/pglite';
 import { createBusinessHandler } from '../api/business.js';
 import { createRequestHandler } from '../api/requests.js';
@@ -46,6 +47,7 @@ test('Customer Center: signed passkeys, consent-bound ownership and two-sided me
  const db=new PGlite();
  try{
   for(const n of ['003_bravo_partners.sql','004_bravo_admin_passkeys.sql','005_bravo_pilot_marketplace.sql','006_bravo_business_center.sql','007_bravo_customer_center.sql','007_bravo_customer_center.sql'])await db.exec(migration(n));
+  await db.exec(migration('012_bravo_contact_phones.sql'));
   const sql=async(strings,...values)=>(await db.query(strings.reduce((a,s,i)=>a+s+(i<values.length?'$'+(i+1):''),''),values)).rows;
   const handler=createRequestHandler(()=>sql),business=createBusinessHandler(()=>sql);
   const call=async(body,cookie='',extra={},method=body?'POST':'GET')=>{const r=res();await handler({method,query:{customer:'1'},headers:{...headers,cookie,...extra},body},r);return r};
@@ -60,7 +62,7 @@ test('Customer Center: signed passkeys, consent-bound ownership and two-sided me
    return signed.headers['Set-Cookie'].split(';')[0];
   };
   let a=authenticator(),b=authenticator(),cA,cB,pA,pB,leadA,leadB,guest,original;
-  const make=(service,more={})=>({serviceId:service,contactEmail:'same@example.test',goal:'Cotizar proyecto',details:'Prueba aislada',clientRequestId:randomUUID(),consent:true,consentVersion:CUSTOMER_CONSENT,accountQuote:true,...more});
+  const make=(service,more={})=>({serviceId:service,contactPhone:'8112345678',phoneConsentVersion:QUOTE_PHONE_CONSENT,contactEmail:'same@example.test',goal:'Cotizar proyecto',details:'Prueba aislada',clientRequestId:randomUUID(),consent:true,consentVersion:CUSTOMER_CONSENT,accountQuote:true,...more});
   const createCustomer=async v=>{
    const opts=await call({action:'register-options',accept:true});assert.equal(opts.code,200,JSON.stringify(opts.body));
    const response=v.register(opts.body.options),reg=await call({action:'register-verify',response});assert.equal(reg.code,200,JSON.stringify(reg.body));
@@ -90,10 +92,17 @@ test('Customer Center: signed passkeys, consent-bound ownership and two-sided me
    let r=await quote(original,cA);assert.equal(r.code,201,JSON.stringify(r.body));leadA=r.body.requestId;
    const retry=await quote(original,cA);assert.equal(retry.code,200);assert.equal(retry.body.requestId,leadA);
    assert.equal((await quote(original,cB)).code,429);
-   r=await quote(make(B),cB);assert.equal(r.code,201,JSON.stringify(r.body));leadB=r.body.requestId;
+   r=await quote(make(B,{contactPhone:"8187654321"}),cB);assert.equal(r.code,201,JSON.stringify(r.body));leadB=r.body.requestId;
    r=await quote(make(A,{accountQuote:false,consentVersion:PILOT_CONSENT,contactEmail:'guest@example.test'}),cA);assert.equal(r.code,201);guest=r.body.requestId;
    const ownA=(await call(undefined,cA)).body.dashboard,ownB=(await call(undefined,cB)).body.dashboard;
    assert.deepEqual(ownA.requests.map(x=>x.id),[leadA]);assert.deepEqual(ownB.requests.map(x=>x.id),[leadB]);
+   assert.equal(ownA.requests[0].contact_phone,'+528112345678');assert.equal(ownB.requests[0].contact_phone,'+528187654321');
+   const providerA=(await biz(undefined,pA)).body.dashboard,providerB=(await biz(undefined,pB)).body.dashboard;
+   assert.ok(providerA.requests.every(x=>x.contact_phone==='+528112345678'));
+   assert.deepEqual(providerB.requests.map(x=>x.contact_phone),['+528187654321']);
+   await sql`UPDATE bravo_requests SET contact_phone=NULL,phone_consent_version=NULL,phone_consented_at=NULL WHERE id=${leadB}`;
+   assert.equal((await call(undefined,cB)).body.dashboard.requests[0].contact_phone,null);
+   assert.equal((await biz(undefined,pB)).body.dashboard.requests[0].contact_phone,null);
    assert.equal((await quote(make(A,{accountQuote:false}),cA)).code,400);
    assert.equal((await quote(make(A,{consentVersion:PILOT_CONSENT}),cA)).code,400);
    assert.ok(!(await biz(undefined,pA)).body.dashboard.requests.find(x=>x.id===guest).has_chat);
