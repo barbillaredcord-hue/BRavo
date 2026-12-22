@@ -1,3 +1,4 @@
+import { erpBridge,bridgeActions,machineBridge } from '../lib/erpBridge.js';
 import { operationsCenter,operationsActions } from '../lib/operationsCenter.js';
 import { projectCenter,projectActions,projectBodyLimit } from '../lib/projectCenter.js';
 import { neon } from '@neondatabase/serverless';
@@ -95,6 +96,14 @@ export function createBusinessHandler(connect=()=>neon(process.env.DATABASE_URL)
   if(!['GET','POST'].includes(req.method)){res.setHeader('Allow','GET, POST');return res.status(405).json({ok:false,error:'Método no permitido'})}
   try{
    const b=req.body;
+   if(req.query?.bridge==='1'){
+    if(req.method!=='POST')throw error(405,'Método no permitido');
+    if(req.headers?.origin)throw error(403,'Integración exclusiva de servidor a servidor');
+    if(!/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type']||''))throw error(415,'Formato no permitido');
+    if(!b||typeof b!=='object'||Array.isArray(b)||Buffer.byteLength(JSON.stringify(b))>16384)throw error(400,'Solicitud inválida');
+    const auth=req.headers?.authorization;const token=typeof auth==='string'&&auth.startsWith('Bearer ')?auth.slice(7):null;
+    return res.status(200).json({ok:true,...await machineBridge(connect(),{token,body:b})});
+   }
    if(req.method==='POST'){
     if(!process.env.BRAVO_WEBAUTHN_ORIGIN||req.headers?.origin!==process.env.BRAVO_WEBAUTHN_ORIGIN)throw error(403,'Origen no autorizado');
     if(!/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type']||''))throw error(415,'Formato no permitido');
@@ -107,12 +116,13 @@ export function createBusinessHandler(connect=()=>neon(process.env.DATABASE_URL)
    }
    if(authActions.includes(b.action)){const sql=connect();await requireBusinessSchema(sql);return res.status(200).json({ok:true,...await handleBusinessAuth(sql,req,res,b)})}
    const hash=sessionHash(req),sql=connect();await requireBusinessSchema(sql);
+   if(bridgeActions.includes(b.action))return res.status(200).json({ok:true,...await erpBridge(sql,{side:'provider',hash,body:b})});
    if(operationsActions.includes(b.action))return res.status(200).json({ok:true,...await operationsCenter(sql,{side:'provider',hash,body:b})});
    if(projectActions.includes(b.action))return res.status(200).json({ok:true,...await projectCenter(sql,{side:'provider',hash,body:b})});
    if(commercialActions.includes(b.action))return res.status(200).json({ok:true,...await commercial(sql,{side:'provider',hash,body:b})});
    if(['thread','message-send'].includes(b.action)){await requireCustomerSchema(sql);return res.status(200).json({ok:true,...await conversation(sql,{side:'provider',hash,body:b})})}
    return res.status(200).json({ok:true,...await mutate(sql,hash,b)});
-  }catch(e){const expected=[400,401,403,404,409,415,429,503].includes(e.status);if(!expected)console.error('business center request failed');return res.status(expected?e.status:503).json({ok:false,error:expected?e.message:'Business Center no disponible. Intenta nuevamente.'})}
+  }catch(e){const expected=[400,401,403,404,405,409,415,429,503].includes(e.status);if(!expected)console.error('business center request failed');return res.status(expected?e.status:503).json({ok:false,error:expected?e.message:'Business Center no disponible. Intenta nuevamente.'})}
  };
 }
 export default createBusinessHandler();

@@ -1,3 +1,4 @@
+import { bridgeProjectWidget } from './erpBridge.js';
 import { projectWidget } from './projectCenter.js';
 import { priceQuote } from '../lib/commercialPricing.js';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
@@ -79,7 +80,7 @@ export function commercialWidget({id,api,side,initiallyOpen=false}){
  function render(){
   body.replaceChildren();
   if(!model.active)body.append(el('p','Proveedor no disponible. El historial se conserva en solo lectura.','note'));
-  if(model.project)body.append(projectCard(model.project),projectWidget({id,api,side}));
+  if(model.project)body.append(projectCard(model.project),projectWidget({id,api,side}),bridgeProjectWidget({id,api,side}));
   if(!model.quotes.length)body.append(el('p','Todavía no hay presupuestos para esta solicitud.','note'));
   for(const q of model.quotes)body.append(renderQuote(q));
   if(provider&&model.open&&!model.project&&!model.quotes.some(q=>['sent','expired','accepted'].includes(q.status))&&model.quotes.length<30)body.append(quoteForm());

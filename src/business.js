@@ -1,3 +1,4 @@
+import { bridgeConnectionWidget } from './erpBridge.js';
 import { operationsWidget } from './operations.js';
 import { commercialWidget } from './commercial.js';
 import './commercial.css';
@@ -8,7 +9,7 @@ const b64=v=>btoa(String.fromCharCode(...new Uint8Array(v))).replace(/\+/g,'-').
 const unb64=v=>Uint8Array.from(atob(v.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(v.length/4)*4,'=')),c=>c.charCodeAt(0));
 let model=null,epoch=0,busy=false;
 function status(id,s,err=false){$(id).textContent=s||'';$(id).classList.toggle('error',err)}
-function clear(){epoch++;model=null;$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;for(const id of ['stats','operations','leads','serviceList','businessName','memberLabel','message'])$(id).replaceChildren();$('description').value='';$('publicProfile').href='/proveedores.html';$('filter').value='';$('invite').value=''}
+function clear(){epoch++;model=null;$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;for(const id of ['stats','operations','erpBridge','leads','serviceList','businessName','memberLabel','message'])$(id).replaceChildren();$('description').value='';$('publicProfile').href='/proveedores.html';$('filter').value='';$('invite').value=''}
 async function api(body){
  const generation=epoch;
  const response=await fetch('/api/business',{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin',cache:'no-store'});
@@ -44,6 +45,7 @@ async function load(){
  const data=await api();model=data.dashboard;$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('businessName').textContent=model.display_name;$('memberLabel').textContent='Sesión de '+model.label;
  $('publicProfile').href='/proveedores.html?'+new URLSearchParams({id:model.partner_id});$('description').value=model.description||'';
  $('stats').replaceChildren(...[['Total','total'],['Nuevas','new'],['En proceso','in_progress'],['Cerradas','closed']].map(([label,key])=>{const x=el('div',null,'stat');x.append(el('p',label),el('strong',String(model.stats[key]||0)));return x}));
+ $('erpBridge').replaceChildren(bridgeConnectionWidget({api}));
  $('operations').replaceChildren(operationsWidget({api,side:'provider'}));
  renderLeads();renderServices();
 }

@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { randomUUID,randomBytes } from 'node:crypto';
+import { PGlite } from '@electric-sql/pglite';
+import { createBusinessHandler } from '../api/business.js';
+import { createRequestHandler } from '../api/requests.js';
+import { changePilotPublication } from '../lib/pilotMarketplace.js';
+import { digest } from '../lib/businessAdmin.js';
+import { CUSTOMER_CONSENT,PILOT_CONSENT } from '../lib/quotePolicy.js';
+import { priceQuote } from '../lib/commercialPricing.js';
+const origin='https://bravo.example.test';
+process.env.BRAVO_WEBAUTHN_ORIGIN=origin;process.env.BRAVO_WEBAUTHN_RP_ID='bravo.example.test';
+const A='4d5f8b63-d49f-4a41-9e10-5a66ba211001',B='4d5f8b63-d49f-4a41-9e10-5a66ba211002',SA='a11c0001-2c77-4d3c-8c10-000000000001',SB='b05c0001-2c77-4d3c-8c10-000000000001';
+const headers={origin,'content-type':'application/json','x-vercel-forwarded-for':'192.0.2.97'};
+const migration=n=>readFileSync(new URL('../db/migrations/'+n,import.meta.url),'utf8');
+const res=()=>({code:0,headers:{},setHeader(k,v){this.headers[k]=v;return this},status(code){this.code=code;return this},json(body){this.body=body;return this}});
+const line=(over={})=>({description:'Vidrio a medida',unit:'m²',quantity:'1.250',unitPrice:'1599.99',...over});
+test('ERP Bridge: workspace and tenant boundaries, explicit sharing, revocation and real progress',async t=>{
+ const db=new PGlite();
+ try{
+  for(const n of ['003_bravo_partners.sql','004_bravo_admin_passkeys.sql','005_bravo_pilot_marketplace.sql','006_bravo_business_center.sql','007_bravo_customer_center.sql','008_bravo_commercial_engine.sql','009_bravo_project_center.sql','010_bravo_operations.sql','011_bravo_erp_bridge.sql','011_bravo_erp_bridge.sql'])await db.exec(migration(n));
+  const sql=async(strings,...values)=>(await db.query(strings.reduce((a,s,i)=>a+s+(i<values.length?'$'+(i+1):''),''),values)).rows;
+  const customerHandler=createRequestHandler(()=>sql),providerHandler=createBusinessHandler(()=>sql);
+  const call=async(side,body,cookie='',extra={})=>{const r=res();await (side==='customer'?customerHandler:providerHandler)({method:'POST',query:side==='customer'?{customer:'1'}:{},headers:{...headers,cookie,...extra},body},r);return r};
+  const customer=(body,cookie,extra)=>call('customer',body,cookie,extra),provider=(body,cookie,extra)=>call('provider',body,cookie,extra);
+  const token=()=>randomBytes(32).toString('base64url');
+  const createCustomer=async()=>{
+   const id=randomUUID(),secret=token();
+   await sql`INSERT INTO bravo_customers(id,credential_id,public_key) VALUES(${id}::uuid,${id},decode('00','hex'))`;
+   await sql`INSERT INTO bravo_customer_sessions(token_hash,customer_id,expires_at) VALUES(${digest(secret)},${id}::uuid,now()+interval '8 hours')`;
+   return {id,cookie:'__Host-bravo_customer_session='+secret};
+  };
+  const createProvider=async partner=>{
+   const id=randomUUID(),secret=token();
+   await sql`INSERT INTO bravo_business_invites(id,partner_id,label,token_hash,created_by,expires_at,consumed_at) VALUES(${id}::uuid,${partner}::uuid,'Prueba',${digest(token())},'test',now()+interval '1 hour',now())`;
+   await sql`INSERT INTO bravo_business_members(id,partner_id,label,credential_id,public_key) VALUES(${id}::uuid,${partner}::uuid,'Prueba',${id},decode('00','hex'))`;
+   await sql`INSERT INTO bravo_business_sessions(token_hash,member_id,expires_at) VALUES(${digest(secret)},${id}::uuid,now()+interval '8 hours')`;
+   return {id,cookie:'__Host-bravo_business_session='+secret};
+  };
+  await changePilotPublication(sql,{partnerId:A,publish:true,actor:'test'});await changePilotPublication(sql,{partnerId:B,publish:true,actor:'test'});
+  const cA=await createCustomer(),cB=await createCustomer(),pA=await createProvider(A),pB=await createProvider(B),pA2=await createProvider(A);
+  const request=async(service,c,account=true)=>{
+   const r=res();await customerHandler({method:'POST',headers:{...headers,cookie:c.cookie},body:{serviceId:service,contactEmail:randomUUID()+'@example.test',goal:'Cotizar proyecto de prueba',details:'Prueba aislada',clientRequestId:randomUUID(),consent:true,consentVersion:account?CUSTOMER_CONSENT:PILOT_CONSENT,accountQuote:account}},r);assert.equal(r.code,201,JSON.stringify(r.body));return r.body.requestId;
+  };
+  const leadA=await request(SA,cA),leadB=await request(SB,cB),guest=await request(SA,cA,false),leadOther=await request(SA,cB);
+  const send=(id=leadA,over={})=>({action:'quote-send',id,clientOperationId:randomUUID(),items:[line()],validityDays:15,terms:'Incluye instalación.',...over});
+  const ws=randomUUID(),ws2=randomUUID(),external=randomUUID(),order=randomUUID();
+  const bridgeView={action:'bridge-view'},issue=(workspaceId=ws)=>({action:'bridge-token',workspaceId,confirm:true});
+  const pstatus={action:'bridge-status',id:leadA};
+  const share=(enabled=true,id=leadA)=>({action:'bridge-share',id,enabled,confirm:true});
+  const ok=r=>{assert.equal(r.code,200,JSON.stringify(r.body));return r.body};
+  const machine=async(token,body,extra={})=>{const r=res();await providerHandler({method:'POST',query:{bridge:'1'},headers:{'content-type':'application/json',authorization:'Bearer '+token,...extra},body},r);return r};
+  const list=(workspaceId=ws)=>({action:'bridge-list',workspaceId});
+  let aToken,bToken,pAProject,pBProject;
+  const accept=async(lead,providerCookie,customerCookie)=>{
+   const q=ok(await provider(send(lead),providerCookie)).commercial.quotes[0];return ok(await customer({action:'quote-accept',id:lead,quoteId:q.id,confirm:true},customerCookie)).commercial.project;
+  };
+  await t.test('no credentials seeded, passkey recency, provider scope, workspace binding and independent codes',async()=>{
+   assert.equal((await sql`SELECT count(*)::int n FROM bravo_erp_connections`)[0].n,0);
+   assert.equal(ok(await provider(bridgeView,pA.cookie)).connection,null);
+   assert.equal((await customer(issue(),cA.cookie)).code,403);
+   assert.equal((await provider(issue(),'')).code,401);
+   assert.equal((await provider(issue(),pA.cookie,{origin:'https://invalid.test'})).code,403);
+   await sql`UPDATE bravo_business_sessions SET created_at=now()-interval '6 minutes' WHERE member_id=${pA.id}::uuid`;
+   assert.equal((await provider(issue(),pA.cookie)).code,403);
+   await sql`UPDATE bravo_business_sessions SET created_at=now() WHERE member_id=${pA.id}::uuid`;
+   aToken=ok(await provider(issue(),pA.cookie)).token;assert.equal(aToken.length,43);
+   bToken=ok(await provider(issue(),pB.cookie)).token;assert.notEqual(aToken,bToken);
+   assert.equal((await provider(issue(ws2),pA.cookie)).code,409);
+   assert.equal(Object.hasOwn(ok(await provider(bridgeView,pA.cookie)),'token'),false);
+   assert.equal((await sql`SELECT token_hash FROM bravo_erp_connections WHERE partner_id=${A}::uuid`)[0].token_hash,digest(aToken));
+   assert.equal((await machine(aToken,list(ws2))).code,401);
+   assert.equal((await machine(aToken,list(),{origin:'https://erp.example.test'})).code,403);
+   assert.equal((await machine('invalid',list())).code,401);
+   assert.equal(ok(await machine(aToken,list())).projects.length,0);
+  });
+  await t.test('only accepted, explicitly shared, tenant-local projects leave BRavo; no customer contact',async()=>{
+   assert.equal((await provider(share(),pA.cookie)).code,409);
+   pAProject=await accept(leadA,pA.cookie,cA.cookie);pBProject=await accept(leadB,pB.cookie,cB.cookie);
+   assert.equal(ok(await machine(aToken,list())).projects.length,0);
+   assert.equal((await customer(share(),cA.cookie)).code,403);
+   assert.equal((await provider(share(),pB.cookie)).code,409);
+   assert.equal(ok(await provider(share(),pA.cookie)).link.enabled,true);
+   assert.equal(ok(await provider(share(true,leadB),pB.cookie)).link.enabled,true);
+   const a=ok(await machine(aToken,list())),b=ok(await machine(bToken,list()));
+   assert.equal(a.projects.length,1);assert.equal(a.projects[0].project_id,pAProject.id);assert.equal(b.projects[0].project_id,pBProject.id);
+   assert.equal(a.projects[0].total_cents,199999);assert.ok(a.projects[0].items.length);
+   for(const k of ['contact','customer_id','goal','details','terms','messages','evidence'])assert.equal(Object.hasOwn(a.projects[0],k),false);
+   assert.equal((await customer(pstatus,cB.cookie)).code,404);assert.equal(ok(await customer(pstatus,cA.cookie)).management,null);
+  });
+  const associate=(id=pAProject?.id,ext=external,total=199999)=>({action:'bridge-associate',workspaceId:ws,projectId:id,externalQuoteId:ext,totalCents:total});
+  const publish=(over={})=>({...associate(),action:'bridge-publish',status:'fabricating',sourceOrderId:order,sourceUpdatedAt:new Date(Date.now()-1000).toISOString(),...over});
+  await t.test('exact total, immutable unique association, no cross-provider access, idempotent progress',async()=>{
+   assert.equal((await machine(aToken,associate(pAProject.id,external,123))).code,404);
+   assert.equal((await machine(aToken,associate(pBProject.id))).code,404);
+   assert.equal((await machine(aToken,publish())).code,409);
+   ok(await machine(aToken,associate()));ok(await machine(aToken,associate()));
+   assert.equal((await machine(bToken,associate(pBProject.id))).code,409);
+   assert.equal((await machine(aToken,associate(pAProject.id,randomUUID()))).code,409);
+   const progress=publish();ok(await machine(aToken,progress));ok(await machine(aToken,progress));
+   assert.equal((await machine(aToken,publish({sourceUpdatedAt:new Date(Date.now()-10000).toISOString()}))).code,409);
+   assert.equal((await machine(aToken,publish({status:'unsupported'}))).code,400);
+   assert.equal(ok(await customer(pstatus,cA.cookie)).link.erp_status,'fabricating');
+   assert.equal(ok(await customer(pstatus,cA.cookie)).management,null);
+   assert.equal(ok(await customer({action:'project-view',id:leadA},cA.cookie)).projectCenter.stage,'accepted');
+   const result=await sql`SELECT event,count(*)::int n FROM bravo_erp_events WHERE project_id=${pAProject.id}::uuid GROUP BY event`;assert.equal(result.find(x=>x.event==='progress_synced').n,1);assert.equal(result.find(x=>x.event==='quote_linked').n,1);
+  });
+  await t.test('unshare, rotation, revoke and expiry immediately restrict access, no alteration to delivery status',async()=>{
+   ok(await provider(share(false),pA.cookie));assert.equal(ok(await machine(aToken,list())).projects.length,0);assert.equal(ok(await customer(pstatus,cA.cookie)).link,null);assert.equal((await machine(aToken,publish())).code,404);
+   ok(await provider(share(),pA.cookie));assert.equal(ok(await machine(aToken,list())).projects[0].external_quote_id,external);
+   const rotated=ok(await provider(issue(),pA.cookie)).token;assert.equal((await machine(aToken,list())).code,401);aToken=rotated;
+   ok(await provider({action:'bridge-revoke',confirm:true},pA.cookie));assert.equal((await machine(aToken,list())).code,401);
+   aToken=ok(await provider(issue(),pA.cookie)).token;
+   await sql`UPDATE bravo_erp_connections SET expires_at=now()-interval '1 minute' WHERE partner_id=${A}::uuid`;assert.equal((await machine(aToken,list())).code,401);
+   aToken=ok(await provider(issue(),pA.cookie)).token;
+   for(const stage of ['planning','in_progress','ready','completed'])ok(await provider({action:'project-stage',id:leadA,stage},pA.cookie));
+   ok(await customer({action:'project-delivery-review',id:leadA,clientOperationId:randomUUID(),confirm:true,decision:'accepted'},cA.cookie));
+   assert.equal((await machine(aToken,publish({status:'delivered'}))).code,404);
+   assert.ok(ok(await customer({action:'project-view',id:leadA},cA.cookie)).projectCenter.delivery_confirmed_at);
+   await changePilotPublication(sql,{partnerId:A,publish:false,actor:'test'});assert.equal((await machine(aToken,list())).code,401);
+   assert.equal(ok(await machine(bToken,list())).projects.length,1);
+  });
+ }finally{await db.close()}
+});
